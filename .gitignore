@@ -1,7 +1,8 @@
-# Build artifacts
-dist/
-ski-timing-daemon
-ski-timing-daemon-linux-arm64
+# Build artifacts (anchored to repo root so cmd/ski-timing-daemon/ is NOT ignored)
+/dist/
+/ski-timing-daemon
+/ski-timing-daemon-linux-arm64
+/ski-timing-daemon-linux-amd64
 
 # Runtime data & local secrets
 config.json

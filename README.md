@@ -34,7 +34,7 @@ Unterstützt **1 bis maximal 6 Skifahrer gleichzeitig auf der Strecke** mit auto
 
 ```text
 ski-timing-daemon/
-├── .github/workflows/build.yml      # GitHub Actions CI + Cross-Compile für linux/arm64
+├── .github/workflows/build-release.yml  # GitHub Actions CI + Cross-Compile (linux/arm64 & linux/amd64)
 ├── cmd/ski-timing-daemon/main.go    # Entrypoint & Graceful Shutdown (SIGINT/SIGTERM)
 ├── internal/
 │   ├── config/config.go             # JSON-Konfiguration, Defaults & Validierung
@@ -60,19 +60,21 @@ ski-timing-daemon/
 ## Build & Cross-Compile (`linux/arm64`)
 
 ### Automatisch über GitHub Actions
-Bei jedem Push auf `main`/`master` oder Tag (`v*`) kompiliert `.github/workflows/build.yml`:
-1. `go mod tidy`
+Bei jedem Push auf `main`/`master` oder Tag (`v*`) kompiliert `.github/workflows/build-release.yml` (mit Node-24-kompatiblen Actions `@v7`):
+1. `go mod verify`
 2. `CGO_ENABLED=0 go vet ./...`
 3. `CGO_ENABLED=0 go test -v ./...`
-4. `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/ski-timing-daemon-linux-arm64 ./cmd/ski-timing-daemon`
+4. `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w ..." -o dist/ski-timing-daemon-linux-arm64 ./cmd/ski-timing-daemon`
+5. `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w ..." -o dist/ski-timing-daemon-linux-amd64 ./cmd/ski-timing-daemon`
 
-Das fertige Binary inkl. `config.example.json` und `scripts/start-daemon.sh` steht als GitHub Actions Artifact (`ski-timing-daemon-linux-arm64`) zum Download bereit.
+Die fertigen Binaries inkl. `SHA256SUMS.txt`, `config.example.json` und `scripts/start-daemon.sh` stehen als GitHub Actions Artifact (`ski-timing-daemon-binaries`) und bei `v*`-Tags direkt als GitHub Release bereit.
 
 ### Lokal bauen & testen
 ```bash
 go mod tidy
 make test
 make build-arm64
+make build-amd64
 ```
 
 ---

@@ -1,0 +1,2662 @@
+openapi: 3.0.1
+info:
+  title: SlideShow API
+  description: |
+    This is description of local HTTP REST API available in SlideShow - Digital Signage System.
+
+    **Platforms:** Most endpoints are available on both Android and Windows. Endpoints available only on one platform
+    are marked with **Android only** / **Windows only** in their summary, and with the `x-platforms` extension.
+
+    **Permissions:** Endpoints marked as *Admin only* return `403 Forbidden` for users without the admin role.
+  contact:
+    email: support@slideshow.digital
+  version: 4.13.0
+externalDocs:
+  description: Find out more about SlideShow - Digital Signage System
+  url: 'https://slideshow.digital'
+servers:
+  - url: '{URL}'
+    variables:
+      URL:
+        default: http://192.168.1.100:8080
+        description: Sample URL of Slideshow's web interface
+security:
+  - basicAuth: []
+tags:
+  - name: display
+    description: Endpoints covering content displayed on screen.
+  - name: audio
+    description: Endpoints covering audio
+  - name: device
+    description: Endpoints covering device information
+  - name: deviceOwner
+    description: <b>Android only.</b> Endpoints covering setting device owner and lock task mode. <b>Experimental and only for experienced users</b>, might lead to locking the device entirely.
+  - name: faceDetection
+    description: <b>Android only.</b> Endpoints covering statistics of face detection from camera. Face detection has to be set up and turned on for these endpoints to return valid data.
+  - name: synchronization
+    description: Endpoints covering file synchronization from external servers.
+  - name: screensaver
+    description: Endpoints covering screensaver layout.
+  - name: content
+    description: Endpoints covering operations with content entries.
+  - name: zoneSchedule
+    description: Endpoints covering operations with playlist schedules for zones.
+  - name: layoutSchedule
+    description: Endpoints covering operations with screen layout schedules.
+  - name: settings
+    description: Endpoints covering app settings.
+  - name: hardware
+    description: Endpoints covering external hardware connected to the device (hardware drivers, serial port).
+paths:
+  /ajax/zones:
+    get:
+      tags:
+        - display
+      summary: Get list of zones in currently displayed screen layout
+      description: Returns list of zones as a map, where key is ID of the zone and value is name of the zone. Audio playlist is returned as a special item in the response, with key `audio`.
+      operationId: getZones
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          description: Success - returns list of zones - ID and name
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    additionalProperties:
+                      type: string
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"1\": \"Main zone\",\n\t\t\"2\": \"RSS zone\",\n\t\t\"3\": \"Weather zone\",\n\t\t\"audio\": \"Audio playlist\"\n\t}\n}"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/zone/content:
+    get:
+      tags:
+        - display
+      summary: Get current state of all zones
+      description: Returns list of all active zones currently on the screen (including the audio zone) with the currently played playlist and file.
+      operationId: getZonesContent
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          description: Success - returns list of zones
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      zones:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                              description: ID of the zone (omitted for the audio zone)
+                            name:
+                              type: string
+                              description: Name of the zone (`audio` for the audio zone)
+                            main:
+                              type: boolean
+                              description: Whether this is the main zone
+                            playlist:
+                              type: string
+                              description: Name of the current playlist
+                            fileName:
+                              type: string
+                              description: Name of the currently played file
+                            position:
+                              type: string
+                              description: Formatted playback position in the current file
+                            paused:
+                              type: boolean
+                              description: Whether the playback in the zone is paused
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"zones\": [\n\t\t\t{\n\t\t\t\t\"id\": 1,\n\t\t\t\t\"name\": \"Main zone\",\n\t\t\t\t\"main\": true,\n\t\t\t\t\"playlist\": \"All files\",\n\t\t\t\t\"fileName\": \"image.jpg\",\n\t\t\t\t\"position\": \"00:05 / 00:10\",\n\t\t\t\t\"paused\": false\n\t\t\t},\n\t\t\t{\n\t\t\t\t\"name\": \"audio\",\n\t\t\t\t\"main\": false,\n\t\t\t\t\"paused\": false\n\t\t\t}\n\t\t]\n\t}\n}"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/zone/playlist:
+    get:
+      tags:
+        - display
+      summary: Get current playlist in zone
+      description: Returns name and ID of the playlist currently played in a zone. The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: getZonePlaylist
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ZoneId'
+        - $ref: '#/components/parameters/ZoneName'
+      responses:
+        '200':
+          description: Success - returns playlist
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      playlistName:
+                        type: string
+                      playlistId:
+                        type: string
+                        description: ID of the playlist (as string), omitted for playlists not stored in database (e.g. a single file displayed via API)
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"playlistName\": \"All files\",\n\t\t\"playlistId\": \"1\"\n\t}\n}"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/showFile:
+    post:
+      tags:
+        - display
+      summary: Display single file on the screen
+      description: Display single file on the screen in selected (or main) zone, overwriting the current playlist. If the file name contains `*`, `?` or `:`, it is treated as a wildcard pattern and files matching it are displayed randomly. The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: getShowfile
+      x-platforms: [android, windows]
+      parameters:
+        - name: file
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Path to file (within Slideshow) which should be displayed, or a wildcard pattern
+          examples:
+            image.jpg:
+              summary: File "image.jpg"
+              value: image.jpg
+            nested-file.mp3:
+              summary: File "nested/file.mp3"
+              value: "nested/file.mp3"
+            wildcard:
+              summary: All JPG files in folder "promo"
+              value: "promo/*.jpg"
+        - name: length
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Length of display in seconds (default is taken from the setting "Manual playlist timeout")
+        - $ref: '#/components/parameters/ZoneId'
+        - $ref: '#/components/parameters/ZoneName'
+        - name: path
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Optional content path of the displayed item
+        - name: audioTrackId
+          in: query
+          required: false
+          schema:
+            type: string
+          description: ID of the audio track to play (for videos with multiple audio tracks)
+        - name: subtitleTrackId
+          in: query
+          required: false
+          schema:
+            type: string
+          description: ID of the subtitle track to display (for videos with subtitles)
+        - name: wait
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: If true, the file is displayed after the currently displayed file finishes, otherwise it is displayed immediately
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/showSentHtml:
+    post:
+      tags:
+        - display
+      summary: Displays HTML content on the screen
+      description: <i>Admin only.</i> Displays sent HTML content on the screen for the given time, before continuing with the current playlist. The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: postShowsenthtml
+      x-platforms: [android, windows]
+      parameters:
+        - name: html
+          in: query
+          required: true
+          schema:
+            type: string
+          description: HTML content which should be displayed
+          examples:
+            sample:
+              summary: Sample HTML
+              value: '<b>Hello</b> <span style="color: red">world</span>'
+        - name: length
+          in: query
+          required: true
+          schema:
+            type: integer
+          description: Length of display in seconds
+        - $ref: '#/components/parameters/ZoneIdNoAudio'
+        - $ref: '#/components/parameters/ZoneNameNoAudio'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/showStream:
+    post:
+      tags:
+        - display
+      summary: Displays video stream on the screen
+      description: Displays network video stream on the screen, overwriting the current playlist. The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: postShowstream
+      x-platforms: [android, windows]
+      parameters:
+        - name: address
+          in: query
+          required: true
+          schema:
+            type: string
+          description: URL address of the video stream
+        - name: duration
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Duration of display in seconds (default is taken from the setting "Video timeout")
+        - name: description
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Description (name) of the stream (default is "Stream")
+        - $ref: '#/components/parameters/ZoneIdNoAudio'
+        - $ref: '#/components/parameters/ZoneNameNoAudio'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/next:
+    put:
+      tags:
+        - display
+      summary: Play next file
+      description: Play next file from the current playlist. The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: getNext
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ZoneId'
+        - $ref: '#/components/parameters/ZoneName'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /ajax/previous:
+    put:
+      tags:
+        - display
+      summary: Play previous file
+      description: Play previous file from the current playlist. Works only with content type "Files alphabetically" (not "Files randomly"). The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: getPrevious
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ZoneId'
+        - $ref: '#/components/parameters/ZoneName'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /ajax/audio/next:
+    put:
+      tags:
+        - audio
+      summary: Play next audio file
+      description: Play next file from the current audio playlist. If no audio playlist is active, nothing happens. Same as calling `/ajax/next` with `zoneId=audio`.
+      operationId: getAudioNext
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /ajax/beep:
+    put:
+      tags:
+        - audio
+      summary: Play beep tone
+      description: Play beep tone on the device. Can be used for testing audio outputs and/or checking volume.
+      operationId: putAudioBeep
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /ajax/fullscreen/toggle:
+    put:
+      tags:
+        - display
+      summary: Toggle fullscreen display
+      description: Toggle between fullscreen and non-fullscreen display of the main zone. Usable only if there is more than one zone on the screen.
+      operationId: toggleFullscreen
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /ajax/fullscreen/set:
+    put:
+      tags:
+        - display
+      summary: Set fullscreen display
+      description: Switch the main zone to fullscreen display. Usable only if there is more than one zone on the screen.
+      operationId: setFullscreen
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /ajax/fullscreen/unset:
+    put:
+      tags:
+        - display
+      summary: Unset fullscreen display
+      description: Switch the main zone back from fullscreen to normal display.
+      operationId: unsetFullscreen
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /ajax/screenCheck:
+    put:
+      tags:
+        - display
+      summary: Show screen check
+      description: Displays a screen check page in all zones of the current layout (after the currently displayed file in the main zone finishes). The page shows the text (or device name), IP address, RGB color test, pixel pattern and display information. Can be used for identification of the device or checking the screen.
+      operationId: screenCheck
+      x-platforms: [android, windows]
+      parameters:
+        - name: text
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Custom text (HTML) to display on the screen instead of the device name
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/playlist/set:
+    put:
+      tags:
+        - display
+      summary: Switch to a particular playlist
+      description: Switch to playing particular playlist in a zone, overwriting the current playlist. One of playlistId, playlistNumber, playlistName, playlistSyncCode parameters has to be entered. Audio playlists are always played in the audio zone, regardless of the zone parameters. The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: setPlaylist
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ZoneId'
+        - $ref: '#/components/parameters/ZoneName'
+        - name: playlistId
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: ID of the playlist which should be used
+        - name: playlistNumber
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Number of the playlist which should be used
+        - name: playlistName
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Name of the playlist which should be used
+        - name: playlistSyncCode
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Sync code of the playlist which should be used
+        - name: length
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Length of display in seconds. If not entered, the playlist will be played based on its playlist action, or until unset manually or the layout is changed.
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/playlist/clear:
+    put:
+      tags:
+        - display
+      summary: Clear set playlist
+      description: Clear manually changed playlist, returning to the playlist based on the schedule. The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: clearPlaylist
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ZoneId'
+        - $ref: '#/components/parameters/ZoneName'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /ajax/layout/set:
+    put:
+      tags:
+        - display
+      summary: Switch to a particular screen layout
+      description: Switch to displaying screen layout, overwriting the current screen layout. Either layoutId or layoutName has to be set.
+      operationId: setLayout
+      x-platforms: [android, windows]
+      parameters:
+        - name: layoutId
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: ID of the screen layout to display.
+        - name: layoutName
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Name of the screen layout to display.
+        - name: length
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Length of display in seconds. If not entered, the layout will be set until unset manually or the app is restarted.
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/layout/clear:
+    put:
+      tags:
+        - display
+      summary: Clear set screen layout
+      description: Clear manually changed screen layout, returning to the screen layout based on the schedule.
+      operationId: clearLayout
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /ajax/layout/get:
+    get:
+      tags:
+        - display
+      summary: List of screen layouts
+      description: Returns list of all screen layouts.
+      operationId: getLayouts
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          description: Success - returns list of screen layouts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      layouts:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                              description: ID of the screen layout
+                            name:
+                              type: string
+                              description: Name of the screen layout
+                            rotation:
+                              type: object
+                              additionalProperties:
+                                type: integer
+                                enum: [0, 90, 180, 270]
+                              description: Rotation of the layout per display ID. Key `""` (empty string) is used for all displays.
+                            powerOff:
+                              type: boolean
+                              description: Whether the screen is turned off while this layout is displayed
+                            screensaver:
+                              type: boolean
+                              description: Whether this layout is used as a screensaver
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"layouts\": [\n\t\t\t{\n\t\t\t\t\"id\": 1,\n\t\t\t\t\"name\": \"Default layout\",\n\t\t\t\t\"rotation\": {\n\t\t\t\t\t\"\": 0\n\t\t\t\t},\n\t\t\t\t\"powerOff\": false,\n\t\t\t\t\"screensaver\": false\n\t\t\t}\n\t\t]\n\t}\n}"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/layout/update:
+    put:
+      tags:
+        - display
+      summary: Change rotation of screen layout
+      description: Changes rotation of a screen layout (for all displays). If the layout is currently displayed, it is reloaded immediately. If neither layoutId nor layoutName is set, the currently displayed layout is updated.
+      operationId: updateLayout
+      x-platforms: [android, windows]
+      parameters:
+        - name: layoutId
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: ID of the screen layout to update.
+        - name: layoutName
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Name of the screen layout to update.
+        - name: rotation
+          in: query
+          required: true
+          schema:
+            type: integer
+            enum: [0, 90, 180, 270]
+          description: New rotation of the screen layout in degrees
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/pause:
+    put:
+      tags:
+        - display
+      summary: Pause playback in zone
+      description: Pauses playback in a zone. Use resume operation to continue playback. The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: pause
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ZoneId'
+        - $ref: '#/components/parameters/ZoneName'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /ajax/resume:
+    put:
+      tags:
+        - display
+      summary: Resume playback in zone
+      description: Resumes playback in a zone. To be used after pause operation. The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: resume
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ZoneId'
+        - $ref: '#/components/parameters/ZoneName'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /ajax/zoom/in:
+    put:
+      tags:
+        - display
+      summary: Zoom in webpage
+      description: Zooms in webpage in a zone. Only works with HTML and URL files. The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: zoomin
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ZoneIdNoAudio'
+        - $ref: '#/components/parameters/ZoneNameNoAudio'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /ajax/zoom/out:
+    put:
+      tags:
+        - display
+      summary: Zoom out webpage
+      description: Zooms out webpage in a zone. Only works with HTML and URL files. The zone is optional - if neither `zoneId` nor `zoneName` is set, the main zone is used. If the requested zone does not exist, error 400 is returned.
+      operationId: zoomout
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ZoneIdNoAudio'
+        - $ref: '#/components/parameters/ZoneNameNoAudio'
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /ajax/volume/set:
+    put:
+      tags:
+        - audio
+      summary: Set audio volume
+      description: Set global audio volume on the device. Either vol or volPercentage parameter has to be entered.
+      operationId: setVolume
+      x-platforms: [android, windows]
+      parameters:
+        - name: vol
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Absolute volume value. On Android, it is the raw volume step of the music stream (range depends on the device, usually 0 to 15). On Windows, it is the same as volPercentage.
+        - name: volPercentage
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 100
+          description: Volume in range from 0 to 100
+      responses:
+        '200':
+          description: Success - returns volume
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    $ref: '#/components/schemas/Volume'
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"currentVolume\": 100\n\t}\n}"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /ajax/volume/get:
+    get:
+      tags:
+        - audio
+      summary: Get audio volume
+      description: Returns current global audio volume of the device (in percentage).
+      operationId: getVolume
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          description: Success - returns volume
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    $ref: '#/components/schemas/Volume'
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"currentVolume\": 100\n\t}\n}"
+  /ajax/reload:
+    put:
+      tags:
+        - device
+      summary: Reload the app on device
+      description: Triggers reload (restart) of the app on the device. The reload is performed one second after the response is returned.
+      operationId: reload
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /ajax/reboot:
+    put:
+      tags:
+        - device
+      summary: Reboot entire device
+      description: Triggers reboot of the entire device, one second after the response is returned. On Android, it requires rooted device (or device owner mode). On Windows, it requires the Slideshow Windows service to be running.
+      operationId: reboot
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /ajax/shell:
+    post:
+      tags:
+        - device
+      summary: Execute shell command
+      description: <i>Admin only.</i> Executes shell (console) command on the device and returns result. On Android, it is executed in Android shell (as root, if available); on Windows, it is executed in the command line (cmd).
+      operationId: shell
+      x-platforms: [android, windows]
+      parameters:
+        - name: command
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Command to execute
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      result:
+                        type: integer
+                        description: Command result (exit) code
+                      stdout:
+                        type: string
+                        description: Standard output
+                      stderr:
+                        type: string
+                        description: Error output
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"result\": 0,\n\t\t\"stdout\": \"output\",\n\t\t\"stderr\": \"\"\n\t}\n}"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/action:
+    put:
+      tags:
+        - device
+      summary: Execute action
+      description: |
+        <i>Admin only.</i> Executes one of the available actions on the device (see code parameter). Actions are the same as the ones used in key mapping.
+
+        Available on both platforms: `NEXT_ITEM`, `PREVIOUS_ITEM`, `PAUSE`, `RESUME`, `PAUSE_OR_RESUME`, `TOGGLE_FULLSCREEN`, `SHOW_INFO`, `SHOW_HELP`, `BEEP`, `OPEN_LEFT_MENU`, `OPEN_RIGHT_MENU`, `SHOW_SYSTEM_SETTINGS`, `RELOAD_APP`, `NOTHING`.
+
+        **Android only:** `ROTATE_SCREEN_LAYOUT`, `DELETE_LAST_FILE`, `SHOW_BASIC_SETTINGS`, `SHOW_ADVANCED_SETTINGS`, `SHOW_ANDROID_WIFI_SETTINGS`, `SHOW_ANDROID_DISPLAY_SETTINGS`.
+
+        `SHOW_SYSTEM_SETTINGS` opens Android settings on Android and Control Panel on Windows.
+      operationId: action
+      x-platforms: [android, windows]
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [NEXT_ITEM, PREVIOUS_ITEM, PAUSE, RESUME, PAUSE_OR_RESUME, TOGGLE_FULLSCREEN, SHOW_INFO, SHOW_HELP, BEEP, OPEN_LEFT_MENU, OPEN_RIGHT_MENU, SHOW_SYSTEM_SETTINGS, RELOAD_APP, NOTHING, ROTATE_SCREEN_LAYOUT, DELETE_LAST_FILE, SHOW_BASIC_SETTINGS, SHOW_ADVANCED_SETTINGS, SHOW_ANDROID_WIFI_SETTINGS, SHOW_ANDROID_DISPLAY_SETTINGS]
+          description: Action to execute (case insensitive)
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/screenshot:
+    get:
+      tags:
+        - device
+      summary: Get screenshot from the device
+      description: Returns screenshot of the current screen, as an image encoded in Base64.
+      operationId: screenshot
+      x-platforms: [android, windows]
+      parameters:
+        - name: displayId
+          in: query
+          required: false
+          schema:
+            type: string
+          description: ID of the display (as returned by `/ajax/displayInfo`). Default is the main display.
+        - name: compressed
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: Whether the screenshot should be compressed (JPEG, smaller size) or not
+      responses:
+        '200':
+          description: Success - returns the screenshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    $ref: '#/components/schemas/Base64Data'
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"data\": \"Base64_data\"\n\t}\n}"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/deviceInfo:
+    get:
+      tags:
+        - device
+      summary: Get information about the device
+      description: |
+        Returns basic information about the device on which Slideshow is running and its status.
+
+        **Note on response format:** On Android, the device information is returned directly (without the `success`/`result` wrapper) and the `partial` parameter is ignored.
+        On Windows, the device information is wrapped in the standard `{"success": true, "result": {...}}` response.
+      operationId: getDeviceInfo
+      x-platforms: [android, windows]
+      parameters:
+        - name: partial
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: If true, only `currentPlaylist`, `currentScreenLayout` and `currentVolume` are returned
+      responses:
+        '200':
+          description: Success - returns device information
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/DeviceInfo'
+                  - type: object
+                    properties:
+                      success:
+                        type: boolean
+                      result:
+                        $ref: '#/components/schemas/DeviceInfo'
+              examples:
+                Android:
+                  value: "{\n\t\"deviceId\": \"ABCDEFGH\",\n\t\"androidVersion\": \"7.1.2\",\n\t\"operatingSystem\": \"Android 7.1.2\",\n\t\"macAddress\": \"01:02:03:04:05:06\",\n\t\"uptime\": 1621085003784,\n\t\"appUptime\": 1621085023891,\n\t\"currentTime\": 1621085589107,\n\t\"deviceName\": \"Test device\",\n\t\"appName\": \"Slideshow\",\n\t\"softwareVersion\": \"4.12.8\",\n\t\"softwareVersionCode\": 41208,\n\t\"deviceOwner\": false,\n\t\"deviceAdmin\": false,\n\t\"lockTaskApplication\": false,\n\t\"lockTaskMode\": false,\n\t\"rooted\": true,\n\t\"errorReports\": false,\n\t\"ipAddressInternal\": \"192.168.1.10\",\n\t\"lastDisplayedFile\": \"image.jpg\",\n\t\"storageSpaceTotal\": 4716494848,\n\t\"storageSpaceFree\": 2232582144,\n\t\"timeZone\": \"Europe/Bratislava\",\n\t\"hardwareModel\": \"rk3288\",\n\t\"cpuTemperature\": 45.5,\n\t\"paused\": false,\n\t\"currentVolume\": 100,\n\t\"currentPlaylist\": \"All files\",\n\t\"currentScreenLayout\": \"Default layout\"\n}"
+                Windows:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"deviceId\": \"ABCDEFGH\",\n\t\t\"androidVersion\": \"Windows 11\",\n\t\t\"operatingSystem\": \"Windows 11\",\n\t\t\"deviceName\": \"Test device\",\n\t\t\"softwareVersion\": \"4.12.8\",\n\t\t\"deviceOwner\": false,\n\t\t\"deviceAdmin\": false,\n\t\t\"lockTaskApplication\": false,\n\t\t\"lockTaskMode\": false,\n\t\t\"currentVolume\": 50,\n\t\t\"currentPlaylist\": \"All files\",\n\t\t\"currentScreenLayout\": \"Default layout\"\n\t}\n}"
+  /ajax/displayInfo:
+    get:
+      tags:
+        - device
+      summary: Get information about the displays
+      description: Returns basic information about all displays that this app is actively using.
+      operationId: getDisplayInfo
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          description: Success - returns display information
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      displays:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                              description: ID of the display
+                            main:
+                              type: boolean
+                              description: Whether this is the main display
+                            name:
+                              type: string
+                              description: Name of the display
+                            width:
+                              type: integer
+                              description: Physical width of the display in pixels
+                            height:
+                              type: integer
+                              description: Physical height of the display in pixels
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"displays\": [\n\t\t\t{\n\t\t\t\t\"id\": \"0\",\n\t\t\t\t\"main\": true,\n\t\t\t\t\"name\": \"Built-in Screen\",\n\t\t\t\t\"width\": 1920,\n\t\t\t\t\"height\": 1080\n\t\t\t}\n\t\t]\n\t}\n}"
+  /ajax/ping:
+    get:
+      tags:
+        - device
+      summary: Ping
+      description: Returns a static response. Can be used to check whether the app is running and the API is reachable.
+      operationId: ping
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      pong:
+                        type: string
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"pong\": \"pong\"\n\t}\n}"
+  /ajax/lastUserActivity:
+    get:
+      tags:
+        - device
+      summary: Get time since last user activity
+      description: Returns number of seconds since the last user activity on the device (touch, click, key press, or `/ajax/screensaver/deactivate` call).
+      operationId: lastUserActivity
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      secondsSinceLastActivity:
+                        type: integer
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"secondsSinceLastActivity\": 125\n\t}\n}"
+  /ajax/screen/brightness:
+    put:
+      tags:
+        - device
+      summary: Set screen brightness (Android only)
+      description: Sets brightness of the screen. Supported only on devices with a hardware integration which allows controlling the screen (e.g. rooted devices or supported signage devices), otherwise returns error 500. Current value can be read from `screenBrightness` field of `/ajax/deviceInfo`.
+      operationId: setScreenBrightness
+      x-platforms: [android]
+      parameters:
+        - name: value
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 100
+          description: New screen brightness in percentage
+      responses:
+        '200':
+          description: Success - returns the new brightness
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      value:
+                        type: string
+                        description: New screen brightness (omitted if unknown)
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"value\": \"80\"\n\t}\n}"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/screen/power:
+    put:
+      tags:
+        - device
+      summary: Turn screen on or off (Android only)
+      description: Turns the screen on or off. Supported only on devices with a hardware integration which allows controlling the screen (e.g. rooted devices or supported signage devices), otherwise returns error 500. Current value can be read from `screenPower` field of `/ajax/deviceInfo`.
+      operationId: setScreenPower
+      x-platforms: [android]
+      parameters:
+        - name: value
+          in: query
+          required: true
+          schema:
+            type: boolean
+          description: true to turn the screen on, false to turn it off
+      responses:
+        '200':
+          description: Success - returns the new state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      value:
+                        type: string
+                        enum: ['true', 'false']
+                        description: New screen power state (omitted if unknown)
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"value\": \"false\"\n\t}\n}"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/timezone/set:
+    put:
+      tags:
+        - device
+      summary: Set time zone of the device
+      description: Sets time zone of the whole device. On Android, it uses the hardware integration if available, otherwise it requires root. On Windows, it uses PowerShell `Set-TimeZone`, which requires the app to run with administrator privileges.
+      operationId: setTimeZone
+      x-platforms: [android, windows]
+      parameters:
+        - name: timeZoneName
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Name of the time zone. On Android, use IANA time zone ID (e.g. `Europe/Bratislava`). On Windows, use Windows time zone ID (e.g. `Central Europe Standard Time`).
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/control/key:
+    put:
+      tags:
+        - device
+      summary: Simulate key press
+      description: <i>Admin only.</i> Simulates press of a key on the device. On Android, it uses shell command `input keyevent`, which usually requires root.
+      operationId: controlKey
+      x-platforms: [android, windows]
+      parameters:
+        - name: keyCode
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Code of the key. On Android, it is Android key code (e.g. `66` or `KEYCODE_ENTER`). On Windows, it is Java virtual key code (e.g. `10` for Enter).
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/control/click:
+    put:
+      tags:
+        - device
+      summary: Simulate click
+      description: <i>Admin only.</i> Simulates click (tap) on the screen at the given coordinates. On Android, it uses shell command `input tap`, which usually requires root.
+      operationId: controlClick
+      x-platforms: [android, windows]
+      parameters:
+        - name: x
+          in: query
+          required: true
+          schema:
+            type: integer
+          description: X coordinate in pixels
+        - name: y
+          in: query
+          required: true
+          schema:
+            type: integer
+          description: Y coordinate in pixels
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/system/startApp:
+    put:
+      tags:
+        - device
+      summary: Start another app (Android only)
+      description: Starts another Android app installed on the device.
+      operationId: startApp
+      x-platforms: [android]
+      parameters:
+        - name: packageName
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Package name of the app to start (e.g. `com.android.chrome`)
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/externalStorage/exists:
+    get:
+      tags:
+        - device
+      summary: Check file on external storage (Android only)
+      description: Checks whether a file or folder exists on the currently mounted external storage (USB drive or SD card). Returns false if no external storage is mounted.
+      operationId: externalStorageExists
+      x-platforms: [android]
+      parameters:
+        - name: type
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [FILE, FOLDER]
+          description: Whether to check for a file or a folder (case insensitive)
+        - name: name
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Path of the file or folder, relative to the root of the external storage
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      exists:
+                        type: boolean
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"exists\": true\n\t}\n}"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /ajax/http/request:
+    post:
+      tags:
+        - device
+      summary: Send HTTP request from the device
+      description: <i>Admin only.</i> Sends HTTP request from the device to the given URL and returns the response. Can be used to reach servers in the device's local network, or for testing connectivity of the device.
+      operationId: httpRequest
+      x-platforms: [android, windows]
+      parameters:
+        - name: url
+          in: query
+          required: true
+          schema:
+            type: string
+          description: URL address of the request
+        - name: method
+          in: query
+          required: false
+          schema:
+            type: string
+            default: GET
+          description: HTTP method of the request
+        - name: body
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Body of the request
+        - name: contentType
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Content type of the request body (e.g. `application/json`)
+        - name: username
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Username for HTTP basic authentication
+        - name: password
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Password for HTTP basic authentication
+        - name: authorization
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Value of the Authorization header (e.g. `Bearer token`)
+      responses:
+        '200':
+          description: Success - returns response of the remote server (or error, if the request could not be sent)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      responseCode:
+                        type: integer
+                        description: HTTP status code of the response
+                      responseBody:
+                        type: string
+                        description: Body of the response
+                      contentType:
+                        type: string
+                        description: Content type of the response
+                      error:
+                        type: string
+                        description: Error message, if the request could not be sent
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"responseCode\": 200,\n\t\t\"responseBody\": \"{\\\"status\\\": \\\"ok\\\"}\",\n\t\t\"contentType\": \"application/json\"\n\t}\n}"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /ajax/settings/get:
+    get:
+      tags:
+        - settings
+      summary: Get app settings
+      description: <i>Admin only.</i> Returns list of app settings with their current values, default values and descriptions.
+      operationId: getSettings
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          description: Success - returns list of settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingsResponse'
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"settings\": [\n\t\t\t{\n\t\t\t\t\"key\": \"DEVICE_NAME\",\n\t\t\t\t\"category\": \"General settings\",\n\t\t\t\t\"type\": \"text\",\n\t\t\t\t\"actualValue\": \"Test device\",\n\t\t\t\t\"defaultValue\": \"Not configured device\",\n\t\t\t\t\"reloadRequired\": false,\n\t\t\t\t\"text\": \"Device name\"\n\t\t\t}\n\t\t]\n\t}\n}"
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /ajax/settings/reset:
+    put:
+      tags:
+        - settings
+      summary: Reset app settings to defaults
+      description: <i>Admin only.</i> Resets all app settings to their default values and returns the new settings (same format as `/ajax/settings/get`).
+      operationId: resetSettings
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          description: Success - returns list of settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingsResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/sendSerial:
+    post:
+      tags:
+        - hardware
+      summary: Send data to serial port (Android only)
+      description: Sends data to the serial port configured in the app settings. One of text, base64 or hex parameters has to be entered.
+      operationId: sendSerial
+      x-platforms: [android]
+      parameters:
+        - name: text
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Data as text (sent in UTF-8)
+        - name: base64
+          in: query
+          required: false
+          schema:
+            type: string
+            format: byte
+          description: Binary data encoded in Base64
+        - name: hex
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Binary data encoded as hexadecimal string (e.g. `0A1B2C`)
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /ajax/deviceOwner/deviceOwnerSet:
+    put:
+      tags:
+        - deviceOwner
+      summary: Sets Slideshow as a device owner (Android only)
+      description: <i>Admin only.</i>
+      operationId: deviceOwnerSet
+      x-platforms: [android]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/deviceOwner/deviceOwnerUnset:
+    put:
+      tags:
+        - deviceOwner
+      summary: Unsets Slideshow as a device owner (Android only)
+      description: <i>Admin only.</i>
+      operationId: deviceOwnerUnset
+      x-platforms: [android]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/deviceOwner/deviceAdminUnset:
+    put:
+      tags:
+        - deviceOwner
+      summary: Unsets Slideshow as a device admin (Android only)
+      description: <i>Admin only.</i>
+      operationId: deviceAdminUnset
+      x-platforms: [android]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/deviceOwner/lockTaskPackagesSet:
+    put:
+      tags:
+        - deviceOwner
+      summary: Set lock task application (Android only)
+      description: <i>Admin only.</i>
+      operationId: lockTaskPackagesSet
+      x-platforms: [android]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/deviceOwner/lockTaskStart:
+    put:
+      tags:
+        - deviceOwner
+      summary: Start lock task mode (Android only)
+      description: <i>Admin only.</i>
+      operationId: lockTaskStart
+      x-platforms: [android]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/deviceOwner/lockTaskStop:
+    put:
+      tags:
+        - deviceOwner
+      summary: Stop lock task mode (Android only)
+      description: <i>Admin only.</i>
+      operationId: lockTaskStop
+      x-platforms: [android]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/faceDetection/last:
+    get:
+      tags:
+        - faceDetection
+      summary: Get statistics from the last face detection run (Android only)
+      description: Returns result of face detection processing of the last image taken from camera
+      operationId: faceDetectionLast
+      x-platforms: [android]
+      responses:
+        '200':
+          description: Success - returns statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    $ref: '#/components/schemas/FaceDetectionResult'
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"time\": \"15:25:10.780\",\n\t\t\"facesCount\": 5,\n\t\t\"largestFace\": 12,\n\t\t\"eyesOpened\": 8.21\n\t}\n}"
+  /ajax/faceDetection/previous:
+    get:
+      tags:
+        - faceDetection
+      summary: Get statistics from the previous face detection run (Android only)
+      description: Returns result of face detection processing of the previous image taken from camera
+      operationId: faceDetectionPrevious
+      x-platforms: [android]
+      parameters:
+        - name: index
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 59
+          description: Index between 0 and 59 (0 is the last run)
+      responses:
+        '200':
+          description: Success - returns statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    $ref: '#/components/schemas/FaceDetectionResult'
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"time\": \"15:25:10.780\",\n\t\t\"facesCount\": 5,\n\t\t\"largestFace\": 12,\n\t\t\"eyesOpened\": 8.21\n\t}\n}"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/faceDetection/statistics:
+    get:
+      tags:
+        - faceDetection
+      summary: Get min/max/average from multiple face detection runs (Android only)
+      description: Returns calculated results of face detection processing of multiple images taken from camera
+      operationId: faceDetectionStatistics
+      x-platforms: [android]
+      parameters:
+        - name: fromIndex
+          in: query
+          required: true
+          schema:
+            type: integer
+          description: Start index (inclusive)
+        - name: toIndex
+          in: query
+          required: true
+          schema:
+            type: integer
+          description: End index (inclusive)
+        - name: type
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [average, min, max]
+      responses:
+        '200':
+          description: Success - returns statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      facesCount:
+                        type: number
+                      largestFace:
+                        type: number
+                      eyesOpened:
+                        type: number
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"facesCount\": 5.0,\n\t\t\"largestFace\": 12.0,\n\t\t\"eyesOpened\": 8.21\n\t}\n}"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/faceDetection/lastImage:
+    get:
+      tags:
+        - faceDetection
+      summary: Get the image from the last face detection run (Android only)
+      description: <i>Admin only.</i> Returns image from camera taken during the last face detection processing. The image is in SVG format, encoded using Base64. Valid only if the face detection is actually running.
+      operationId: faceDetectionLastImage
+      x-platforms: [android]
+      responses:
+        '200':
+          description: Success - returns the image data
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    $ref: '#/components/schemas/Base64Data'
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"data\": \"Base64_data\"\n\t}\n}"
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/faceDetection/restart:
+    put:
+      tags:
+        - faceDetection
+      summary: Restart face detection service (Android only)
+      description: <i>Admin only.</i> Starts (or restarts) the face detection service.
+      operationId: faceDetectionRestart
+      x-platforms: [android]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/synchronize:
+    post:
+      tags:
+        - synchronization
+      summary: Trigger file synchronization from external server
+      description: <i>Admin only.</i> Works the same as triggering a synchronization via Slideshow's web interface - menu Tools - File synchronization. Can be used with HTTP, HTTPS, FTP and WebDAV protocols. The actual synchronization is asynchronous, this method returns success immediately after the synchronization is triggered. Use `/ajax/synchronize/last` or check the logs of the app to find out result of the synchronization.
+      operationId: synchronize
+      x-platforms: [android, windows]
+      parameters:
+        - name: url
+          in: query
+          required: true
+          schema:
+            type: string
+          description: URL address on the remote server from where to synchronize file(s). May include username and password.
+        - name: method
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [GET, POST, PUT]
+            default: POST
+          description: Which HTTP method should be used for the request to remote server.
+        - name: target
+          in: query
+          required: false
+          schema:
+            type: string
+            default: CLOUD/files.zip
+          description: Target name of the file or folder in Slideshow's internal memory.
+        - name: clearFolder
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: Whether to delete old files from the target folder after each synchronization (valid only for Google Drive, Dropbox, WebDAV or ZIP files).
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /ajax/synchronize/last:
+    get:
+      tags:
+        - synchronization
+      summary: Returns information about last file synchronizations
+      description: <i>Admin only.</i> Returns information about five most recent file synchronizations performed since the last time the app started.
+      operationId: synchronizeLast
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          description: Success - returns statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      lastStatistics:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            source:
+                              type: string
+                            target:
+                              type: string
+                            started:
+                              type: string
+                              format: date-time
+                            finished:
+                              type: string
+                              format: date-time
+                            startMethod:
+                              type: string
+                              enum: [MANUAL, SCHEDULED, API]
+                            filesDownloaded:
+                              type: integer
+                            filesFailed:
+                              type: integer
+                            filesSkipped:
+                              type: integer
+                            filesNotChanged:
+                              type: integer
+                            downloadedBytes:
+                              type: integer
+                              format: int64
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"lastStatistics\": [\n\t\t\t{\n\t\t\t\t\"source\": \"http://example.com/folder/file.zip\",\n\t\t\t\t\"target\": \"/folder\",\n\t\t\t\t\"started\": \"2023-03-15T08:10:52.733Z\",\n\t\t\t\t\"finished\": \"2023-03-15T08:10:52.814Z\",\n\t\t\t\t\"startMethod\": \"MANUAL\",\n\t\t\t\t\"filesDownloaded\": 1,\n\t\t\t\t\"filesFailed\": 0,\n\t\t\t\t\"filesSkipped\": 0,\n\t\t\t\t\"filesNotChanged\": 0,\n\t\t\t\t\"downloadedBytes\": 102400\n\t\t\t}\n\t\t]\n\t}\n}"
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /ajax/screensaver/activate:
+    put:
+      tags:
+        - screensaver
+      summary: Activate screensaver
+      description: Activate screensaver layout, if it is set up
+      operationId: activateScreensaver
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /ajax/screensaver/deactivate:
+    put:
+      tags:
+        - screensaver
+      summary: Deactivate screensaver
+      description: Deactivate screensaver layout, if it is active at the moment. Also counts as user activity (resets the screensaver timeout).
+      operationId: deactivateScreensaver
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+  /ajax/content/get:
+    get:
+      tags:
+        - content
+      summary: List of content
+      description: Returns list of all content entries
+      operationId: contentGet
+      x-platforms: [android, windows]
+      responses:
+        '200':
+          description: Success - returns list of content
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      content:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                              format: int64
+                              description: ID of the content
+                            playlistId:
+                              type: integer
+                              format: int64
+                              description: ID of the playlist linked to this content (automatically created with the content)
+                            name:
+                              type: string
+                              description: Name of the content
+                            type:
+                              $ref: '#/components/schemas/ContentType'
+                            path:
+                              type: string
+                              description: Path of the content (e.g. folder, URL, text - depends on type)
+                            properties:
+                              type: object
+                              additionalProperties:
+                                type: string
+                              description: Additional type-specific properties of the content
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"content\": [\n\t\t\t{\n\t\t\t\t\"id\": 1,\n\t\t\t\t\"playlistId\": 1,\n\t\t\t\t\"name\": \"All files\",\n\t\t\t\t\"type\": \"RANDOM\",\n\t\t\t\t\"path\": \"/\",\n\t\t\t\t\"properties\": {}\n\t\t\t}\n\t\t]\n\t}\n}"
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/content/create:
+    post:
+      tags:
+        - content
+      summary: Create content
+      description: Create new content entry. Playlist linked to the content is created automatically.
+      operationId: contentCreate
+      x-platforms: [android, windows]
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Name of the new content
+        - name: type
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ContentType'
+          description: Type of the new content (default is RANDOM - Files randomly)
+        - name: path
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Path of the new content
+      responses:
+        '200':
+          description: Success - returns new content ID and ID of the linked playlist
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      id:
+                        type: integer
+                        format: int64
+                      playlistId:
+                        type: integer
+                        format: int64
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"id\": 1,\n\t\t\"playlistId\": 1\n\t}\n}"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/content/update:
+    post:
+      tags:
+        - content
+      summary: Update content
+      description: Update existing content entry. Only entered parameters are changed. Name of the linked playlist is updated as well.
+      operationId: contentUpdate
+      x-platforms: [android, windows]
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+          description: ID of the content entry to be updated
+        - name: name
+          in: query
+          required: false
+          schema:
+            type: string
+          description: New name of the content
+        - name: type
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ContentType'
+          description: New type of the content
+        - name: path
+          in: query
+          required: false
+          schema:
+            type: string
+          description: New path of the content
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/content/delete:
+    post:
+      tags:
+        - content
+      summary: Delete content
+      description: Delete existing content entry. Fails if the content is used in any (non-linked) playlist, or if its linked playlist is used in a schedule.
+      operationId: contentDelete
+      x-platforms: [android, windows]
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+          description: ID of the content entry to be deleted
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/schedule/zone/get:
+    get:
+      tags:
+        - zoneSchedule
+      summary: List of zone schedules
+      description: Returns list of all playlist schedules for a zone The zone is optional - if `zoneId` is not set, the main zone of the currently displayed screen layout is used (error 400 is returned if it cannot be resolved). The zone cannot be selected by name.
+      operationId: scheduleZoneGet
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ScheduleZoneId'
+      responses:
+        '200':
+          description: Success - returns list of schedules
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      schedules:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ZoneSchedule'
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"schedules\": [\n\t\t\t{\n\t\t\t\t\"id\": 1,\n\t\t\t\t\"playlistId\": 1,\n\t\t\t\t\"timeFrom\": \"08:00\",\n\t\t\t\t\"timeTo\": \"18:00\",\n\t\t\t\t\"indexInMonth\": 0,\n\t\t\t\t\"recurrenceInterval\": 1,\n\t\t\t\t\"monday\": true,\n\t\t\t\t\"tuesday\": true,\n\t\t\t\t\"wednesday\": true,\n\t\t\t\t\"thursday\": true,\n\t\t\t\t\"friday\": true,\n\t\t\t\t\"saturday\": false,\n\t\t\t\t\"sunday\": false,\n\t\t\t\t\"priority\": 2\n\t\t\t}\n\t\t]\n\t}\n}"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/schedule/zone/create:
+    post:
+      tags:
+        - zoneSchedule
+      summary: Create zone schedule
+      description: Create new playlist schedule for a zone The zone is optional - if `zoneId` is not set, the main zone of the currently displayed screen layout is used (error 400 is returned if it cannot be resolved). The zone cannot be selected by name.
+      operationId: scheduleZoneCreate
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ScheduleZoneId'
+        - name: playlistId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+          description: ID of the playlist to schedule
+        - name: timeFrom
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Start time in HH:mm format
+        - name: timeTo
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Optional end time in HH:mm format
+        - name: dateFrom
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: Optional start date in YYYY-MM-DD format
+        - name: dateTo
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: Optional end date in YYYY-MM-DD format
+        - name: indexInMonth
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: -1
+            maximum: 31
+            default: 0
+          description: Optional, for scheduling on n-th occurrence of the month
+        - name: recurrenceInterval
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 99
+            default: 1
+          description: Optional, for scheduling every n-th occurrence
+        - name: monday
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: Whether the schedule is valid for Monday
+        - name: tuesday
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: Whether the schedule is valid for Tuesday
+        - name: wednesday
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: Whether the schedule is valid for Wednesday
+        - name: thursday
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: Whether the schedule is valid for Thursday
+        - name: friday
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: Whether the schedule is valid for Friday
+        - name: saturday
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: Whether the schedule is valid for Saturday
+        - name: sunday
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: Whether the schedule is valid for Sunday
+        - name: priority
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 2
+            maximum: 4
+            default: 2
+          description: Priority for resolving conflicts between overlapping schedules. The higher number, the higher priority.
+      responses:
+        '200':
+          description: Success - returns new schedule ID
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  result:
+                    type: object
+                    properties:
+                      id:
+                        type: integer
+                        format: int64
+              examples:
+                Sample:
+                  value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"id\": 1\n\t}\n}"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/schedule/zone/update:
+    post:
+      tags:
+        - zoneSchedule
+      summary: Update zone schedule
+      description: Update existing playlist schedule for a zone. Only entered parameters are changed. The zone of the schedule cannot be changed.
+      operationId: scheduleZoneUpdate
+      x-platforms: [android, windows]
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+          description: ID of the schedule entry to be updated
+        - name: playlistId
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+          description: ID of the playlist to schedule
+        - name: timeFrom
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Start time in HH:mm format
+        - name: timeTo
+          in: query
+          required: false
+          schema:
+            type: string
+          description: End time in HH:mm format
+        - name: dateFrom
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: Start date in YYYY-MM-DD format
+        - name: dateTo
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: End date in YYYY-MM-DD format
+        - name: indexInMonth
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: -1
+            maximum: 31
+          description: For scheduling on n-th occurrence of the month
+        - name: recurrenceInterval
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 99
+          description: For scheduling every n-th occurrence
+        - name: monday
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Whether the schedule is valid for Monday
+        - name: tuesday
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Whether the schedule is valid for Tuesday
+        - name: wednesday
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Whether the schedule is valid for Wednesday
+        - name: thursday
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Whether the schedule is valid for Thursday
+        - name: friday
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Whether the schedule is valid for Friday
+        - name: saturday
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Whether the schedule is valid for Saturday
+        - name: sunday
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Whether the schedule is valid for Sunday
+        - name: priority
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 2
+            maximum: 4
+          description: Priority for resolving conflicts between overlapping schedules. The higher number, the higher priority.
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/schedule/zone/delete:
+    post:
+      tags:
+        - zoneSchedule
+      summary: Delete zone schedule
+      description: Delete existing playlist schedule for a zone
+      operationId: scheduleZoneDelete
+      x-platforms: [android, windows]
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+          description: ID of the schedule entry to be deleted
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/schedule/zone:
+    get:
+      tags:
+        - zoneSchedule
+      summary: Resolved playlist schedule for zone
+      description: Returns playlist schedules for a zone resolved into concrete time intervals in the given date range (i.e. which playlist will be played when, after resolving priorities and recurrences). The zone is optional - if `zoneId` is not set, the main zone of the currently displayed screen layout is used (error 400 is returned if it cannot be resolved). The zone cannot be selected by name.
+      operationId: scheduleZoneResolved
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ScheduleZoneId'
+        - $ref: '#/components/parameters/ScheduleFrom'
+        - $ref: '#/components/parameters/ScheduleTo'
+      responses:
+        '200':
+          $ref: '#/components/responses/ResolvedSchedules'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/schedule/layout:
+    get:
+      tags:
+        - layoutSchedule
+      summary: Resolved screen layout schedule
+      description: Returns screen layout schedules resolved into concrete time intervals in the given date range (i.e. which screen layout will be displayed when, after resolving priorities and recurrences).
+      operationId: scheduleLayoutResolved
+      x-platforms: [android, windows]
+      parameters:
+        - $ref: '#/components/parameters/ScheduleFrom'
+        - $ref: '#/components/parameters/ScheduleTo'
+      responses:
+        '200':
+          $ref: '#/components/responses/ResolvedSchedules'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /ajax/schedule/layout/set:
+    put:
+      tags:
+        - layoutSchedule
+      summary: Permanently schedule screen layout
+      description: Creates a screen layout schedule for the whole day, every day, with the highest priority (4), so the layout is displayed permanently (also after the app restarts). All other screen layout schedules with priority 4 are deleted. Either layoutId or layoutName has to be set. Unlike `/ajax/layout/set`, this change is stored in the database.
+      operationId: scheduleLayoutSet
+      x-platforms: [android, windows]
+      parameters:
+        - name: layoutId
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: ID of the screen layout to schedule.
+        - name: layoutName
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Name of the screen layout to schedule.
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+components:
+  securitySchemes:
+    basicAuth:
+      type: http
+      scheme: basic
+  parameters:
+    ZoneId:
+      name: zoneId
+      in: query
+      required: false
+      schema:
+        type: string
+      description: ID of the zone, or `audio` for audio playlist. Optional, takes precedence over `zoneName`. If neither is set, the main zone is used.
+    ZoneName:
+      name: zoneName
+      in: query
+      required: false
+      schema:
+        type: string
+      description: Name of the zone, or `audio` for audio playlist. Optional, used only if `zoneId` is not set. If neither is set, the main zone is used.
+    ZoneIdNoAudio:
+      name: zoneId
+      in: query
+      required: false
+      schema:
+        type: integer
+      description: ID of the zone. Optional, takes precedence over `zoneName`. If neither is set, the main zone is used.
+    ZoneNameNoAudio:
+      name: zoneName
+      in: query
+      required: false
+      schema:
+        type: string
+      description: Name of the zone. Optional, used only if `zoneId` is not set. If neither is set, the main zone is used.
+    ScheduleZoneId:
+      name: zoneId
+      in: query
+      required: false
+      schema:
+        type: string
+      description: ID of the zone, or `null` for audio playlist schedules. Optional, if not set, the main zone of the currently displayed screen layout is used.
+    ScheduleFrom:
+      name: from
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+      description: Start date of the range in YYYY-MM-DD format
+    ScheduleTo:
+      name: to
+      in: query
+      required: true
+      schema:
+        type: string
+        format: date
+      description: End date of the range in YYYY-MM-DD format
+  responses:
+    ResolvedSchedules:
+      description: Success - returns resolved schedule intervals
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              success:
+                type: boolean
+              result:
+                type: object
+                properties:
+                  schedules:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                          format: int64
+                          description: ID of the schedule entry
+                        from:
+                          type: string
+                          description: Start of the interval (local date and time, e.g. `2024-05-20T08:00`)
+                        to:
+                          type: string
+                          description: End of the interval (local date and time)
+                        entityId:
+                          type: integer
+                          format: int64
+                          description: ID of the scheduled playlist or screen layout
+                        entityName:
+                          type: string
+                          description: Name of the scheduled playlist or screen layout
+          examples:
+            Sample:
+              value: "{\n\t\"success\": true,\n\t\"result\": {\n\t\t\"schedules\": [\n\t\t\t{\n\t\t\t\t\"id\": 1,\n\t\t\t\t\"from\": \"2024-05-20T08:00\",\n\t\t\t\t\"to\": \"2024-05-20T18:00\",\n\t\t\t\t\"entityId\": 1,\n\t\t\t\t\"entityName\": \"All files\"\n\t\t\t}\n\t\t]\n\t}\n}"
+    Success:
+      description: Success
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiResponse'
+          examples:
+            Sample:
+              value: "{\n\t\"success\": true\n}"
+    BadRequest:
+      description: Bad request - missing or invalid parameter, or requested zone/playlist/layout was not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            Sample:
+              value: "{\n\t\"success\": false,\n\t\"errorCode\": \"BAD_REQUEST\",\n\t\"errorMessage\": \"Requested zone was not found\"\n}"
+    Forbidden:
+      description: Forbidden - the operation requires admin user
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    NotFound:
+      description: Not found - requested entity or operation was not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    InternalServerError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+  schemas:
+    ApiResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        result:
+          description: Result of the operation, omitted if the operation does not return anything
+    ApiError:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        errorCode:
+          type: string
+          enum: [BAD_REQUEST, FORBIDDEN, NOT_FOUND, TOO_MANY_REQUESTS, INTERNAL_SERVER_ERROR]
+        errorMessage:
+          type: string
+    Volume:
+      type: object
+      properties:
+        currentVolume:
+          type: integer
+          description: Current volume in percentage (0 - 100)
+    Base64Data:
+      type: object
+      properties:
+        data:
+          type: string
+          format: byte
+          description: Base64 encoded image data
+    SettingsResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        result:
+          type: object
+          properties:
+            settings:
+              type: array
+              items:
+                type: object
+                properties:
+                  key:
+                    type: string
+                    description: Key (identifier) of the setting
+                  category:
+                    type: string
+                    description: Category of the setting (in English)
+                  type:
+                    type: string
+                    description: Input type of the setting (e.g. `text`, `number`, `checkbox`, `select`)
+                  actualValue:
+                    description: Current value of the setting
+                  defaultValue:
+                    description: Default value of the setting
+                  reloadRequired:
+                    type: boolean
+                    description: Whether the app has to be reloaded after changing the setting
+                  restrictions:
+                    type: string
+                    description: Additional restrictions of the input (e.g. min/max value)
+                  text:
+                    type: string
+                    description: Name of the setting (in English)
+                  helpText:
+                    type: string
+                    description: Help text of the setting (in English)
+                  options:
+                    type: object
+                    additionalProperties:
+                      type: string
+                    description: For settings with a fixed set of values - map of allowed values to their descriptions
+    ContentType:
+      type: string
+      enum: [IMAGE, RANDOM, ALPHABETICALLY, STREAM, DATE_TIME, WEATHER, RSS, TEXT, NOTHING, NAME_DAY, VIDEO_INPUT, YOUTUBE, WIDGET]
+    FaceDetectionResult:
+      type: object
+      properties:
+        time:
+          type: string
+        facesCount:
+          type: integer
+        largestFace:
+          type: integer
+        eyesOpened:
+          type: number
+    ZoneSchedule:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        playlistId:
+          type: integer
+          format: int64
+        timeFrom:
+          type: string
+          description: Start time in HH:mm format
+        timeTo:
+          type: string
+          description: End time in HH:mm format
+        dateFrom:
+          type: string
+          format: date
+        dateTo:
+          type: string
+          format: date
+        indexInMonth:
+          type: integer
+        recurrenceInterval:
+          type: integer
+        monday:
+          type: boolean
+        tuesday:
+          type: boolean
+        wednesday:
+          type: boolean
+        thursday:
+          type: boolean
+        friday:
+          type: boolean
+        saturday:
+          type: boolean
+        sunday:
+          type: boolean
+        priority:
+          type: integer
+    DeviceInfo:
+      type: object
+      description: Fields which are not available on the device are omitted from the response.
+      properties:
+        deviceId:
+          type: string
+          description: ID of the device
+        deviceName:
+          type: string
+          description: Name of the device in Slideshow
+        appName:
+          type: string
+          description: Name (branding) of the app
+        softwareVersion:
+          type: string
+          description: Version of Slideshow
+        androidVersion:
+          type: string
+          description: Version of Android. On Windows, it contains the operating system name (same as operatingSystem).
+        operatingSystem:
+          type: string
+          description: Name and version of the operating system
+        hardwareModel:
+          type: string
+          description: Model of the device running Slideshow
+        serialNumber:
+          type: string
+          description: Serial number of the device
+        macAddress:
+          type: string
+          description: MAC address of the device's network interface
+        ipAddressInternal:
+          type: string
+          description: IP address of the device's network interface (usually LAN address)
+        uptime:
+          type: integer
+          format: int64
+          description: Timestamp when the device last booted up (in milliseconds). On Windows, it is the same as appUptime.
+        appUptime:
+          type: integer
+          format: int64
+          description: Timestamp when the app last started (in milliseconds)
+        currentTime:
+          type: integer
+          format: int64
+          description: Current device time as timestamp (in milliseconds)
+        timeZone:
+          type: string
+          description: Time zone of the device
+        storageSpaceFree:
+          type: integer
+          format: int64
+          description: Free space in the internal storage (in bytes)
+        storageSpaceTotal:
+          type: integer
+          format: int64
+          description: Total space of the internal storage (in bytes)
+        lastDisplayedFile:
+          type: string
+          description: Path to the last displayed file in the main zone
+        lastDisplayedTime:
+          type: string
+          description: Time when the last file was displayed
+        rooted:
+          type: boolean
+          description: Whether the device is rooted and app has root access allowed
+        screenBrightness:
+          type: integer
+          description: Current screen brightness, if supported by the hardware integration
+        screenPower:
+          type: boolean
+          description: Whether the screen is turned on, if supported by the hardware integration
+        paused:
+          type: boolean
+          description: Whether the playback in the main zone is paused
+        currentVolume:
+          type: integer
+          description: Current volume of the device in percentage
+        currentPlaylist:
+          type: string
+          description: Name of the current playlist in the main zone on the screen
+        currentScreenLayout:
+          type: string
+          description: Name of the currently displayed screen layout
+        deviceOwner:
+          type: boolean
+          description: Whether Slideshow app is set as a device owner (always false on Windows)
+        deviceAdmin:
+          type: boolean
+          description: Whether Slideshow app is set as a device admin (always false on Windows)
+        lockTaskApplication:
+          type: boolean
+          description: Whether lock task application is set (always false on Windows)
+        lockTaskMode:
+          type: boolean
+          description: Whether the device is in a lock task mode right now (always false on Windows)
+        webViewVersion:
+          type: string
+          description: <b>Android only.</b> User agent of the system WebView
+        cpuTemperature:
+          type: number
+          description: <b>Android only.</b> CPU temperature in °C, if available

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ski Timing Overlay</title>
+  <link rel="stylesheet" href="/static/overlay/timing.css">
+</head>
+<body>
+  <main class="panel" id="panel" data-state="IDLE" data-camera="IDLE_START">
+    <header class="header">
+      <div class="header-top">
+        <div class="brand">
+          <span class="conn-dot" id="conn-dot" title="WebSocket Status"></span>
+          <span class="brand-title">SKI TIMING</span>
+        </div>
+        <div class="header-badges">
+          <span class="active-count" id="active-count" hidden>0/6</span>
+          <span class="mode-badge" id="mode-badge">BEREIT</span>
+        </div>
+      </div>
+      <div class="hold-bar-wrap" id="hold-bar-wrap">
+        <div class="hold-bar-fill" id="hold-bar-fill"></div>
+      </div>
+    </header>
+
+    <section class="slots" id="slots" data-count="0">
+      <div class="empty-state" id="empty-state">
+        <div class="empty-pulse"></div>
+        <div class="empty-title">BEREIT AM START</div>
+        <div class="empty-sub">Warte auf Startimpuls…</div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/overlay/timing.js"></script>
+</body>
+</html>
+

@@ -1,0 +1,61 @@
+{
+  "serial": {
+    "enabled": true,
+    "device": "/dev/ttyACM0",
+    "baud_rate": 9600,
+    "set_dtr": true,
+    "set_rts": true,
+    "send_ack": false,
+    "verify_checksum": true,
+    "start_channels": [3],
+    "finish_channels": [4],
+    "reconnect_interval_seconds": 2
+  },
+  "timing": {
+    "runner_timeout_seconds": 90,
+    "post_run_hold_seconds": 30,
+    "camera_reset_delay_seconds": 30,
+    "min_run_seconds": 1.0,
+    "restart_active_bib": true,
+    "clear_results_on_new_wave": true,
+    "max_concurrent_runners": 6,
+    "recently_finished_ttl_seconds": 5
+  },
+  "signage": {
+    "base_url": "http://127.0.0.1:8080",
+    "username": "admin",
+    "password": "admin",
+    "layout_idle": "L1_IDLE",
+    "layout_timing": "L2_TIMING",
+    "layout_timing_length_seconds": 0,
+    "use_layout_clear_for_idle": true,
+    "beep_on_start": false,
+    "beep_on_finish": false,
+    "timeout_seconds": 2,
+    "dry_run": false
+  },
+  "onvif": {
+    "endpoint": "http://192.168.1.50/onvif/device_service",
+    "username": "admin",
+    "password": "admin",
+    "profile_token": "",
+    "preset_start_token": "1",
+    "preset_panorama_token": "2",
+    "timeout_seconds": 4,
+    "retry_count": 2,
+    "dry_run": false
+  },
+  "storage": {
+    "db_path": "./data/ski_timing.db"
+  },
+  "web": {
+    "listen_addr": ":8090"
+  },
+  "logging": {
+    "level": "info",
+    "file_path": "./logs/ski-timing-daemon.log",
+    "max_size_mb": 10,
+    "max_backups": 5
+  }
+}
+

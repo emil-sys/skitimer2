@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ski Timing Daemon — Admin &amp; Simulation</title>
+  <link rel="stylesheet" href="/static/admin/admin.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <h1>Ski Timing Daemon</h1>
+      <span class="pill" id="ws-pill">WS: Verbinde…</span>
+    </div>
+    <div class="topbar-right">
+      <a class="btn btn-ghost" href="/overlay/timing" target="_blank" rel="noopener">Timing-Overlay öffnen ↗</a>
+      <button class="btn btn-danger" id="btn-force-reset">Force Reset → IDLE</button>
+    </div>
+  </header>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <main class="container">
+    <!-- Status KPI Grid -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Display-Status</div>
+        <div class="kpi-value" id="kpi-display">IDLE</div>
+        <div class="kpi-sub" id="kpi-hold">Kein Nachlauf aktiv</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Kamera-Modus (ONVIF)</div>
+        <div class="kpi-value" id="kpi-camera">IDLE_START</div>
+        <div class="kpi-sub" id="kpi-active-count">0 aktive Läufer</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">FdS TBox Seriell</div>
+        <div class="kpi-value" id="kpi-serial">GETRENNT</div>
+        <div class="kpi-sub" id="kpi-serial-detail">/dev/ttyACM0 @ 9600</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">slideshow.digital</div>
+        <div class="kpi-value" id="kpi-signage">PRÜFE…</div>
+        <div class="kpi-sub" id="kpi-signage-detail">http://127.0.0.1:8080</div>
+      </div>
+    </section>
+
+    <div class="grid-2">
+      <!-- Multi-Skier Simulation -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Multi-Skier-Simulation (1–6 Läufer)</h2>
+          <span class="hint">Testet kompletten Parser + FSM + Kamera + Overlay</span>
+        </div>
+
+        <div class="sim-controls">
+          <label class="field-inline">
+            <span>Startnummer (Bib)</span>
+            <input type="number" id="sim-bib" min="1" max="9999" value="1">
+          </label>
+          <button class="btn btn-primary" id="btn-sim-start">Start simulieren</button>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="sim-auto-inc" checked>
+            <span>Auto-Increment</span>
+          </label>
+        </div>
+
+        <div class="sub-section">
+          <h3>Aktive Läufer auf der Strecke</h3>
+          <div id="active-runners-list" class="runner-list">
+            <div class="muted-empty">Keine Läufer aktiv.</div>
+          </div>
+        </div>
+
+        <div class="sub-section">
+          <h3>Aktuelle Welle (Ergebnisse)</h3>
+          <div id="session-results-list" class="result-chips">
+            <span class="muted-empty">Noch keine Ergebnisse in dieser Welle.</span>
+          </div>
+        </div>
+
+        <div class="sub-section">
+          <h3>Raw-Frame injizieren (echte TBox-Zeilen)</h3>
+          <div class="raw-inject-row">
+            <input type="text" id="sim-raw-input" class="mono-input" placeholder="TN    1    0  3 15:03:36.97200   496\t066F">
+            <button class="btn btn-secondary" id="btn-sim-raw">Injizieren</button>
+          </div>
+          <div class="sample-buttons" id="sample-buttons">
+            <button class="chip-btn" data-raw="TN    1    0  3 15:03:36.97200   496\t066F">Start #1 (Ch3)</button>
+            <button class="chip-btn" data-raw="RR         1    00:00:05.89500\t0542">RR #1 (5.895s)</button>
+            <button class="chip-btn" data-raw="TN    1    0  4 15:03:42.86700   496\t0670">Ziel #1 (Ch4)</button>
+            <button class="chip-btn" data-raw="TN         1  4 15:03:46.48800   496\t0663">Unzugewiesen</button>
+            <button class="chip-btn" data-raw="TN    1    3  4 15:20:01.13000   496\t065C">Verwaister Ziel-Impuls</button>
+            <button class="chip-btn" data-raw="TN   10   20  3 15:21:03.48600   496\t068B">Start #10</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Display & Signage + Camera Controls -->
+      <div class="stack">
+        <!-- Camera ONVIF -->
+        <section class="card">
+          <div class="card-header">
+            <h2>Kamera-Steuerung (ONVIF PTZ)</h2>
+            <button class="btn btn-sm btn-ghost" id="btn-onvif-presets">Presets abrufen</button>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-secondary" id="btn-onvif-start">Preset 1: Start / Autotracking</button>
+            <button class="btn btn-warning" id="btn-onvif-panorama">Preset 2: Panorama / Multi</button>
+          </div>
+          <div id="onvif-presets-list" class="preset-list">
+            <span class="muted-empty">„Presets abrufen“ klicken, um alle Kamera-Presets zu laden.</span>
+          </div>
+        </section>
+
+        <!-- Display & slideshow.digital -->
+        <section class="card">
+          <div class="card-header">
+            <h2>Display &amp; slideshow.digital Steuerung</h2>
+            <button class="btn btn-sm btn-ghost" id="btn-signage-refresh">Status &amp; Layouts laden</button>
+          </div>
+
+          <div class="btn-row">
+            <button class="btn btn-secondary" id="btn-layout-idle">Layout: L1_IDLE</button>
+            <button class="btn btn-primary" id="btn-layout-timing">Layout: L2_TIMING</button>
+            <button class="btn btn-ghost" id="btn-signage-beep">Test-Beep</button>
+          </div>
+
+          <div class="control-row">
+            <label for="brightness-slider">Helligkeit: <strong id="brightness-val">80%</strong></label>
+            <input type="range" id="brightness-slider" min="0" max="100" value="80">
+            <button class="btn btn-sm btn-secondary" id="btn-brightness-set">Setzen</button>
+          </div>
+
+          <div class="btn-row">
+            <button class="btn btn-sm btn-secondary" id="btn-power-on">Display EIN</button>
+            <button class="btn btn-sm btn-secondary" id="btn-power-off">Display AUS</button>
+            <button class="btn btn-sm btn-warning" id="btn-signage-reload">App / RTSP Reload</button>
+            <button class="btn btn-sm btn-danger" id="btn-signage-reboot">Display Reboot</button>
+          </div>
+
+          <div class="sub-section">
+            <h3>Verfügbare Layouts &amp; Gerätedetails</h3>
+            <div id="signage-layouts" class="result-chips">
+              <span class="muted-empty">Lade Layouts…</span>
+            </div>
+            <div id="signage-device-meta" class="meta-line"></div>
+          </div>
+
+          <div class="sub-section">
+            <div class="preview-header">
+              <h3>Live-Vorschau Display (/ajax/screenshot)</h3>
+              <div class="preview-actions">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="chk-auto-screenshot">
+                  <span>Auto (5s)</span>
+                </label>
+                <button class="btn btn-sm btn-ghost" id="btn-screenshot">Aktualisieren</button>
+              </div>
+            </div>
+            <div class="screenshot-box">
+              <img id="signage-screenshot" alt="Display Screenshot" hidden>
+              <div id="screenshot-placeholder" class="muted-empty">Noch kein Vorschaubild geladen.</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Monitoring & Export -->
+    <div class="grid-2">
+      <!-- Raw TBox Lines -->
+      <section class="card">
+        <div class="card-header">
+          <h2>TBox-Rohdaten (Letzte 25 Zeilen)</h2>
+          <button class="btn btn-sm btn-ghost" id="btn-refresh-raw">Aktualisieren</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table mono-table">
+            <thead>
+              <tr>
+                <th>Zeit</th>
+                <th>Quelle</th>
+                <th>Status</th>
+                <th>Rohzeile / Info</th>
+              </tr>
+            </thead>
+            <tbody id="raw-lines-body">
+              <tr><td colspan="4" class="muted-empty">Noch keine Zeilen empfangen.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Stored SQLite Runs -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Gespeicherte Läufe (Letzte 25)</h2>
+          <div class="runs-actions">
+            <input type="date" id="filter-date" title="Datum filtern">
+            <input type="number" id="filter-bib" min="1" placeholder="Bib" class="bib-filter">
+            <button class="btn btn-sm btn-ghost" id="btn-refresh-runs">Filtern</button>
+            <a class="btn btn-sm btn-primary" id="btn-export-csv" href="/api/runs.csv">CSV Export</a>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Bib</th>
+                <th>Zeit</th>
+                <th>Status</th>
+                <th>Kamera</th>
+                <th>Erstellt</th>
+              </tr>
+            </thead>
+            <tbody id="runs-body">
+              <tr><td colspan="6" class="muted-empty">Noch keine Läufe gespeichert.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="/static/admin/admin.js"></script>
+</body>
+</html>
+

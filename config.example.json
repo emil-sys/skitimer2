@@ -1,4 +1,5 @@
 {
+  "config_version": 3,
   "serial": {
     "enabled": true,
     "device": "/dev/ttyACM0",
@@ -14,7 +15,7 @@
   "timing": {
     "runner_timeout_seconds": 90,
     "post_run_hold_seconds": 30,
-    "camera_reset_delay_seconds": 30,
+    "camera_reset_delay_seconds": 7,
     "min_run_seconds": 1.0,
     "restart_active_bib": true,
     "clear_results_on_new_wave": true,
@@ -45,6 +46,17 @@
     "retry_count": 2,
     "dry_run": false
   },
+  "overlay": {
+    "card_alpha": 0.58,
+    "border_alpha": 0.45,
+    "text_shadow_strength": 0.85
+  },
+  "updater": {
+    "github_repo": "emil-sys/skitimer2",
+    "release_tag": "latest",
+    "asset_name": "ski-timing-daemon-linux-arm64",
+    "github_token": ""
+  },
   "storage": {
     "db_path": "./data/ski_timing.db"
   },
@@ -53,9 +65,8 @@
   },
   "logging": {
     "level": "info",
-    "file_path": "./logs/ski-timing-daemon.log",
-    "max_size_mb": 10,
-    "max_backups": 5
+    "file_path": "./data/ski-timing.log",
+    "max_size_mb": 5,
+    "max_backups": 2
   }
 }
-

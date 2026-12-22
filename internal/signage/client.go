@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"ski-timing-daemon/internal/config"
@@ -18,6 +19,7 @@ import (
 
 // Client talks to the local slideshow.digital OpenAPI 3.0 REST API.
 type Client struct {
+	mu     sync.RWMutex
 	cfg    config.SignageConfig
 	http   *http.Client
 	logger *slog.Logger
@@ -96,15 +98,35 @@ func NewClient(cfg config.SignageConfig, logger *slog.Logger) *Client {
 	}
 }
 
+// UpdateConfig hot-reloads SlideShow URL, credentials, layout names, timeouts, and dry-run mode.
+func (c *Client) UpdateConfig(cfg config.SignageConfig) {
+	timeout := time.Duration(cfg.TimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cfg = cfg
+	c.http = &http.Client{Timeout: timeout}
+}
+
+func (c *Client) snapshotCfg() (config.SignageConfig, *http.Client) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cfg, c.http
+}
+
 // SetTimingLayout activates the split-screen timing layout (L2_TIMING) via PUT /ajax/layout/set.
 // Retries once automatically on transient failure.
 func (c *Client) SetTimingLayout(ctx context.Context) error {
-	if c.cfg.DryRun {
-		c.logger.Info("[DRY-RUN] signage SetTimingLayout", "layout", c.cfg.LayoutTiming)
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
+		c.logger.Info("[DRY-RUN] signage SetTimingLayout", "layout", cfg.LayoutTiming)
 		return nil
 	}
 	return c.withRetry(ctx, "SetTimingLayout", func(attemptCtx context.Context) error {
-		return c.setLayout(attemptCtx, c.cfg.LayoutTiming, c.cfg.LayoutTimingLengthSeconds)
+		cur, _ := c.snapshotCfg()
+		return c.setLayout(attemptCtx, cur.LayoutTiming, cur.LayoutTimingLengthSeconds)
 	})
 }
 
@@ -112,19 +134,21 @@ func (c *Client) SetTimingLayout(ctx context.Context) error {
 // PUT /ajax/layout/clear when use_layout_clear_for_idle=true, else PUT /ajax/layout/set to layout_idle.
 // Retries once automatically on transient failure.
 func (c *Client) SetIdleLayout(ctx context.Context) error {
-	if c.cfg.DryRun {
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
 		c.logger.Info("[DRY-RUN] signage SetIdleLayout",
-			"use_clear", c.cfg.UseLayoutClearForIdle,
-			"layout_idle", c.cfg.LayoutIdle,
+			"use_clear", cfg.UseLayoutClearForIdle,
+			"layout_idle", cfg.LayoutIdle,
 		)
 		return nil
 	}
 	return c.withRetry(ctx, "SetIdleLayout", func(attemptCtx context.Context) error {
-		if c.cfg.UseLayoutClearForIdle {
+		cur, _ := c.snapshotCfg()
+		if cur.UseLayoutClearForIdle {
 			_, err := c.doJSON(attemptCtx, http.MethodPut, "/ajax/layout/clear", nil)
 			return err
 		}
-		return c.setLayout(attemptCtx, c.cfg.LayoutIdle, 0)
+		return c.setLayout(attemptCtx, cur.LayoutIdle, 0)
 	})
 }
 
@@ -145,7 +169,8 @@ func (c *Client) setLayout(ctx context.Context, layoutRef string, lengthSeconds 
 
 // Ping checks GET /ajax/ping.
 func (c *Client) Ping(ctx context.Context) (string, error) {
-	if c.cfg.DryRun {
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
 		return "pong (dry-run)", nil
 	}
 	env, err := c.doJSON(ctx, http.MethodGet, "/ajax/ping", nil)
@@ -166,7 +191,8 @@ func (c *Client) Ping(ctx context.Context) (string, error) {
 
 // DisplayInfo queries GET /ajax/displayInfo.
 func (c *Client) DisplayInfo(ctx context.Context) ([]DisplayInfo, error) {
-	if c.cfg.DryRun {
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
 		return []DisplayInfo{
 			{ID: "0", Main: true, Name: "Simulated RK3588 Display", Width: 1920, Height: 1080},
 		}, nil
@@ -188,7 +214,8 @@ func (c *Client) DisplayInfo(ctx context.Context) ([]DisplayInfo, error) {
 
 // DeviceInfo queries GET /ajax/deviceInfo, handling both raw Android JSON and wrapped Windows JSON.
 func (c *Client) DeviceInfo(ctx context.Context) (*DeviceInfo, error) {
-	if c.cfg.DryRun {
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
 		b := 80
 		p := true
 		temp := 44.2
@@ -196,7 +223,7 @@ func (c *Client) DeviceInfo(ctx context.Context) (*DeviceInfo, error) {
 			DeviceName:          "Simulated Display",
 			SoftwareVersion:     "4.13.0-dryrun",
 			HardwareModel:       "rk3588",
-			CurrentScreenLayout: c.cfg.LayoutIdle,
+			CurrentScreenLayout: cfg.LayoutIdle,
 			ScreenBrightness:    &b,
 			ScreenPower:         &p,
 			Rooted:              true,
@@ -230,9 +257,10 @@ func (c *Client) DeviceInfo(ctx context.Context) (*DeviceInfo, error) {
 
 // Health queries ping, displayInfo, and deviceInfo into a single status struct for /admin.
 func (c *Client) Health(ctx context.Context) HealthStatus {
+	cfg, _ := c.snapshotCfg()
 	st := HealthStatus{
-		DryRun:      c.cfg.DryRun,
-		BaseURL:     c.cfg.BaseURL,
+		DryRun:      cfg.DryRun,
+		BaseURL:     cfg.BaseURL,
 		CheckedAtMs: time.Now().UnixMilli(),
 	}
 
@@ -256,10 +284,11 @@ func (c *Client) Health(ctx context.Context) HealthStatus {
 
 // GetLayouts queries GET /ajax/layout/get.
 func (c *Client) GetLayouts(ctx context.Context) ([]Layout, error) {
-	if c.cfg.DryRun {
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
 		return []Layout{
-			{ID: 1, Name: c.cfg.LayoutIdle, Rotation: map[string]int{"": 0}},
-			{ID: 2, Name: c.cfg.LayoutTiming, Rotation: map[string]int{"": 0}},
+			{ID: 1, Name: cfg.LayoutIdle, Rotation: map[string]int{"": 0}},
+			{ID: 2, Name: cfg.LayoutTiming, Rotation: map[string]int{"": 0}},
 		}, nil
 	}
 	env, err := c.doJSON(ctx, http.MethodGet, "/ajax/layout/get", nil)
@@ -279,7 +308,8 @@ func (c *Client) GetLayouts(ctx context.Context) ([]Layout, error) {
 
 // Screenshot fetches GET /ajax/screenshot and decodes the Base64 image payload.
 func (c *Client) Screenshot(ctx context.Context, compressed bool, displayID string) ([]byte, string, error) {
-	if c.cfg.DryRun {
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
 		// Return a tiny valid SVG placeholder in dry-run mode.
 		svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#0f172a"/><rect x="16" y="16" width="430" height="328" rx="8" fill="#1e293b" stroke="#334155"/><text x="231" y="185" fill="#94a3b8" font-family="sans-serif" font-size="20" text-anchor="middle">RTSP Stream (DRY-RUN)</text><rect x="462" y="16" width="162" height="328" rx="8" fill="#0b1120" stroke="#38bdf8"/><text x="543" y="185" fill="#38bdf8" font-family="sans-serif" font-size="16" text-anchor="middle">Timing Panel</text></svg>`)
 		return svg, "image/svg+xml", nil
@@ -323,7 +353,8 @@ func (c *Client) Screenshot(ctx context.Context, compressed bool, displayID stri
 
 // Reload triggers PUT /ajax/reload (app restart on device).
 func (c *Client) Reload(ctx context.Context) error {
-	if c.cfg.DryRun {
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
 		c.logger.Info("[DRY-RUN] signage Reload")
 		return nil
 	}
@@ -333,7 +364,8 @@ func (c *Client) Reload(ctx context.Context) error {
 
 // Reboot triggers PUT /ajax/reboot (full device reboot on rooted Android).
 func (c *Client) Reboot(ctx context.Context) error {
-	if c.cfg.DryRun {
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
 		c.logger.Info("[DRY-RUN] signage Reboot")
 		return nil
 	}
@@ -349,7 +381,8 @@ func (c *Client) SetBrightness(ctx context.Context, percent int) error {
 	if percent > 100 {
 		percent = 100
 	}
-	if c.cfg.DryRun {
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
 		c.logger.Info("[DRY-RUN] signage SetBrightness", "value", percent)
 		return nil
 	}
@@ -361,7 +394,8 @@ func (c *Client) SetBrightness(ctx context.Context, percent int) error {
 
 // SetScreenPower calls PUT /ajax/screen/power?value=true|false.
 func (c *Client) SetScreenPower(ctx context.Context, on bool) error {
-	if c.cfg.DryRun {
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
 		c.logger.Info("[DRY-RUN] signage SetScreenPower", "value", on)
 		return nil
 	}
@@ -373,7 +407,8 @@ func (c *Client) SetScreenPower(ctx context.Context, on bool) error {
 
 // Beep calls PUT /ajax/beep.
 func (c *Client) Beep(ctx context.Context) error {
-	if c.cfg.DryRun {
+	cfg, _ := c.snapshotCfg()
+	if cfg.DryRun {
 		c.logger.Info("[DRY-RUN] signage Beep")
 		return nil
 	}
@@ -402,7 +437,8 @@ func (c *Client) withRetry(ctx context.Context, op string, fn func(context.Conte
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, query url.Values) (*apiEnvelope, error) {
-	return c.doJSONWithClient(ctx, c.http, method, path, query)
+	_, hc := c.snapshotCfg()
+	return c.doJSONWithClient(ctx, hc, method, path, query)
 }
 
 func (c *Client) doJSONWithClient(ctx context.Context, hc *http.Client, method, path string, query url.Values) (*apiEnvelope, error) {
@@ -425,11 +461,13 @@ func (c *Client) doJSONWithClient(ctx context.Context, hc *http.Client, method, 
 }
 
 func (c *Client) doRaw(ctx context.Context, method, path string, query url.Values) ([]byte, error) {
-	return c.doRawWithClient(ctx, c.http, method, path, query)
+	_, hc := c.snapshotCfg()
+	return c.doRawWithClient(ctx, hc, method, path, query)
 }
 
 func (c *Client) doRawWithClient(ctx context.Context, hc *http.Client, method, path string, query url.Values) ([]byte, error) {
-	fullURL := c.cfg.BaseURL + path
+	cfg, _ := c.snapshotCfg()
+	fullURL := cfg.BaseURL + path
 	if len(query) > 0 {
 		fullURL += "?" + query.Encode()
 	}
@@ -438,8 +476,8 @@ func (c *Client) doRawWithClient(ctx context.Context, hc *http.Client, method, p
 	if err != nil {
 		return nil, fmt.Errorf("build request %s %s: %w", method, path, err)
 	}
-	if c.cfg.Username != "" {
-		req.SetBasicAuth(c.cfg.Username, c.cfg.Password)
+	if cfg.Username != "" {
+		req.SetBasicAuth(cfg.Username, cfg.Password)
 	}
 	req.Header.Set("Accept", "application/json")
 

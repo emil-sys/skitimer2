@@ -50,6 +50,20 @@ type RunFilter struct {
 	Bib   int    // > 0 to filter by bib
 }
 
+// DailyBest holds the fastest FINISH run since max(today 00:00 local, best_time_reset_at).
+type DailyBest struct {
+	Bib           int    `json:"bib"`
+	ElapsedMs     int64  `json:"elapsed_ms"`
+	FormattedTime string `json:"formatted_time"`
+	RunNumber     int    `json:"run_number"`
+	CreatedAt     string `json:"created_at,omitempty"`
+}
+
+const (
+	metaKeyBestResetAt = "best_time_reset_at"
+	tsFormatMicro      = "2006-01-02T15:04:05.000000Z07:00"
+)
+
 // Store wraps the pure-Go SQLite database in WAL mode.
 type Store struct {
 	db      *sql.DB
@@ -106,6 +120,11 @@ CREATE TABLE IF NOT EXISTS runs (
 	created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_runs_created_at ON runs(created_at);
 CREATE INDEX IF NOT EXISTS idx_runs_run_number ON runs(run_number);
 CREATE INDEX IF NOT EXISTS idx_runs_bib ON runs(bib);
@@ -138,7 +157,7 @@ func (s *Store) NextRunNumber() int {
 // InsertRun persists a completed, timed-out, or aborted run and populates rec.ID and rec.CreatedAt.
 func (s *Store) InsertRun(ctx context.Context, rec *RunRecord) (int64, error) {
 	if rec.CreatedAt == "" {
-		rec.CreatedAt = time.Now().Format(time.RFC3339)
+		rec.CreatedAt = time.Now().Format(tsFormatMicro)
 	}
 	if rec.RunNumber <= 0 {
 		rec.RunNumber = s.NextRunNumber()
@@ -282,6 +301,92 @@ func (s *Store) ListRuns(ctx context.Context, filter RunFilter) ([]RunRecord, er
 		return nil, fmt.Errorf("iterate runs: %w", err)
 	}
 	return out, nil
+}
+
+// ResetBestTime persists best_time_reset_at in the SQLite meta table so it survives daemon restarts.
+func (s *Store) ResetBestTime(ctx context.Context, at time.Time) error {
+	val := at.Format(tsFormatMicro)
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO meta (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		metaKeyBestResetAt, val,
+	)
+	if err != nil {
+		return fmt.Errorf("persist %s: %w", metaKeyBestResetAt, err)
+	}
+	return nil
+}
+
+// GetBestTimeResetAt returns the persisted best_time_reset_at timestamp if present.
+func (s *Store) GetBestTimeResetAt(ctx context.Context) (time.Time, bool, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, metaKeyBestResetAt).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("read %s: %w", metaKeyBestResetAt, err)
+	}
+	t, parseErr := time.Parse(time.RFC3339Nano, raw)
+	if parseErr != nil {
+		return time.Time{}, false, fmt.Errorf("parse %s %q: %w", metaKeyBestResetAt, raw, parseErr)
+	}
+	return t, true, nil
+}
+
+// GetDailyBest returns the lowest elapsed_ms FINISH run since max(today 00:00 local, best_time_reset_at).
+// Returns (nil, nil) if no qualifying run exists yet.
+func (s *Store) GetDailyBest(ctx context.Context, now time.Time) (*DailyBest, error) {
+	loc := now.Location()
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	cutoff := midnight
+	strictAfter := false
+
+	if resetAt, ok, err := s.GetBestTimeResetAt(ctx); err == nil && ok && resetAt.After(cutoff) {
+		cutoff = resetAt
+		strictAfter = true
+	}
+
+	todayPrefix := now.Format("2006-01-02")
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT bib, elapsed_ms, formatted_time, run_number, created_at
+		FROM runs
+		WHERE status = 'FINISH'
+		  AND elapsed_ms IS NOT NULL
+		  AND elapsed_ms > 0
+		  AND substr(created_at, 1, 10) = ?
+		ORDER BY elapsed_ms ASC, id ASC`,
+		todayPrefix,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query daily best: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var best DailyBest
+		if err := rows.Scan(&best.Bib, &best.ElapsedMs, &best.FormattedTime, &best.RunNumber, &best.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan daily best: %w", err)
+		}
+		created, err := time.Parse(time.RFC3339Nano, best.CreatedAt)
+		if err != nil {
+			continue
+		}
+		if strictAfter {
+			if !created.After(cutoff) {
+				continue
+			}
+		} else {
+			if created.Before(cutoff) {
+				continue
+			}
+		}
+		return &best, nil
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate daily best: %w", err)
+	}
+	return nil, nil
 }
 
 // WriteRunsCSV writes runs as UTF-8 BOM CSV for direct Excel / race-software import.

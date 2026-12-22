@@ -2,31 +2,35 @@
   'use strict';
 
   const MAX_SLOTS = 6;
-
-  const panelEl = document.getElementById('panel');
-  const connDotEl = document.getElementById('conn-dot');
-  const modeBadgeEl = document.getElementById('mode-badge');
-  const activeCountEl = document.getElementById('active-count');
-  const holdBarWrapEl = document.getElementById('hold-bar-wrap');
-  const holdBarFillEl = document.getElementById('hold-bar-fill');
+  const rootEl = document.documentElement;
   const slotsEl = document.getElementById('slots');
+
+  // Optional URL override: /overlay/timing?alpha=0.45
+  const params = new URLSearchParams(window.location.search);
+  let urlAlphaOverride = null;
+  if (params.has('alpha')) {
+    const parsed = parseFloat(params.get('alpha'));
+    if (!Number.isNaN(parsed) && parsed >= 0 && parsed <= 1) {
+      urlAlphaOverride = parsed;
+      rootEl.style.setProperty('--card-alpha', parsed.toFixed(3));
+    }
+  }
 
   let state = {
     display_state: 'IDLE',
     camera_mode: 'IDLE_START',
     server_now_ms: Date.now(),
-    hold_remaining_ms: 0,
-    hold_total_ms: 30000,
-    max_concurrent_runners: 6,
+    overlay: {
+      card_alpha: 0.58,
+      border_alpha: 0.45,
+      text_shadow_strength: 0.85
+    },
     active_runs: [],
     session_results: []
   };
 
-  // Tracks local-clock minus server-clock so stopwatches match server time with zero drift.
   let clockOffsetMs = 0;
-  let holdEndClientMs = 0;
-  let activeTimeNodes = []; // [{ el, startEpochMs }]
-
+  let activeTimeNodes = [];
   let ws = null;
   let reconnectDelayMs = 500;
   let reconnectTimer = null;
@@ -51,6 +55,24 @@
     );
   }
 
+  function applyOverlayStyle(overlay) {
+    if (!overlay || typeof overlay !== 'object') return;
+    if (urlAlphaOverride !== null) {
+      rootEl.style.setProperty('--card-alpha', urlAlphaOverride.toFixed(3));
+    } else if (typeof overlay.card_alpha === 'number') {
+      const a = Math.max(0, Math.min(1, overlay.card_alpha));
+      rootEl.style.setProperty('--card-alpha', a.toFixed(3));
+    }
+    if (typeof overlay.border_alpha === 'number') {
+      const b = Math.max(0, Math.min(1, overlay.border_alpha));
+      rootEl.style.setProperty('--border-alpha', b.toFixed(3));
+    }
+    if (typeof overlay.text_shadow_strength === 'number') {
+      const s = Math.max(0, Math.min(1, overlay.text_shadow_strength));
+      rootEl.style.setProperty('--shadow-alpha', s.toFixed(3));
+    }
+  }
+
   function applySnapshot(snap) {
     const receivedAt = Date.now();
     if (typeof snap.server_now_ms === 'number' && snap.server_now_ms > 0) {
@@ -61,56 +83,17 @@
       display_state: snap.display_state || 'IDLE',
       camera_mode: snap.camera_mode || 'IDLE_START',
       server_now_ms: snap.server_now_ms || receivedAt,
-      hold_remaining_ms: snap.hold_remaining_ms || 0,
-      hold_total_ms: snap.hold_total_ms || 30000,
-      max_concurrent_runners: snap.max_concurrent_runners || 6,
+      overlay: snap.overlay || state.overlay,
       active_runs: Array.isArray(snap.active_runs) ? snap.active_runs : [],
       session_results: Array.isArray(snap.session_results) ? snap.session_results : []
     };
 
-    if (state.display_state === 'HOLD' && state.hold_remaining_ms > 0) {
-      holdEndClientMs = receivedAt + state.hold_remaining_ms;
-    } else {
-      holdEndClientMs = 0;
-    }
-
-    renderStatic();
+    applyOverlayStyle(state.overlay);
+    renderCards();
   }
 
-  function renderHeader() {
-    panelEl.dataset.state = state.display_state;
-    panelEl.dataset.camera = state.camera_mode;
-
-    const activeCount = state.active_runs.length;
-    const maxCap = state.max_concurrent_runners || MAX_SLOTS;
-
-    modeBadgeEl.className = 'mode-badge';
-    if (state.display_state === 'ACTIVE') {
-      if (state.camera_mode === 'MULTI_PANORAMA' || activeCount >= 2) {
-        modeBadgeEl.textContent = 'MULTI-MODE';
-        modeBadgeEl.classList.add('multi');
-      } else {
-        modeBadgeEl.textContent = 'LIVE';
-        modeBadgeEl.classList.add('live');
-      }
-      activeCountEl.hidden = false;
-      activeCountEl.textContent = `${activeCount}/${maxCap}`;
-    } else if (state.display_state === 'HOLD') {
-      modeBadgeEl.textContent = 'ERGEBNIS';
-      modeBadgeEl.classList.add('hold');
-      activeCountEl.hidden = true;
-    } else {
-      modeBadgeEl.textContent = 'BEREIT';
-      activeCountEl.hidden = true;
-    }
-
-    holdBarWrapEl.classList.toggle('visible', state.display_state === 'HOLD' && holdEndClientMs > 0);
-  }
-
-  function renderStatic() {
-    renderHeader();
-
-    // Prioritize active runners on top, then recent finished/timeout results, strictly <= 6 slots.
+  function renderCards() {
+    // Active runners always on top, then freshly finished/timed-out runners, max 6 total.
     const items = [];
     for (const ar of state.active_runs) {
       if (items.length >= MAX_SLOTS) break;
@@ -121,16 +104,13 @@
       items.push({ type: 'result', data: res });
     }
 
-    slotsEl.dataset.count = String(items.length);
+    const count = items.length;
+    slotsEl.className = `slots count-${count}`;
+    slotsEl.dataset.count = String(count);
     activeTimeNodes = [];
 
-    if (items.length === 0) {
-      slotsEl.innerHTML = `
-        <div class="empty-state">
-          <div class="empty-pulse"></div>
-          <div class="empty-title">BEREIT AM START</div>
-          <div class="empty-sub">Warte auf Startimpuls…</div>
-        </div>`;
+    if (count === 0) {
+      slotsEl.replaceChildren();
       return;
     }
 
@@ -141,42 +121,54 @@
       const card = document.createElement('article');
       card.className = 'card';
 
-      const head = document.createElement('div');
-      head.className = 'card-head';
+      const bibBlock = document.createElement('div');
+      bibBlock.className = 'bib-block';
 
-      const bibEl = document.createElement('div');
-      bibEl.className = 'bib-pill';
-      bibEl.textContent = `#${item.data.bib}`;
+      const bibNum = document.createElement('div');
+      bibNum.className = 'bib-num';
+      bibNum.textContent = `#${item.data.bib}`;
 
-      const statusEl = document.createElement('div');
-      statusEl.className = 'status-tag';
+      const badge = document.createElement('div');
+      badge.className = 'status-badge';
+
+      const timeBlock = document.createElement('div');
+      timeBlock.className = 'time-block';
 
       const timeEl = document.createElement('div');
       timeEl.className = 'time-value';
 
       if (item.type === 'active') {
         card.classList.add('is-active');
-        statusEl.classList.add('active');
+        badge.classList.add('active');
         const dot = document.createElement('span');
         dot.className = 'live-dot';
-        statusEl.appendChild(dot);
-        statusEl.appendChild(document.createTextNode(items.length === 1 ? 'AUF DER STRECKE' : 'LIVE'));
+        badge.appendChild(dot);
+        badge.appendChild(document.createTextNode('LIVE'));
 
         const elapsed = Math.max(0, nowServer - item.data.start_epoch_ms);
         timeEl.textContent = formatLiveStopwatch(elapsed);
         activeTimeNodes.push({ el: timeEl, startEpochMs: item.data.start_epoch_ms });
+        timeBlock.appendChild(timeEl);
       } else {
         const isTimeout = item.data.status === 'TIMEOUT';
         card.classList.add(isTimeout ? 'is-timeout' : 'is-finish');
-        statusEl.classList.add(isTimeout ? 'timeout' : 'finish');
-        statusEl.textContent = isTimeout ? 'TIMEOUT' : 'ZIEL';
+        badge.classList.add(isTimeout ? 'timeout' : 'finish');
+        badge.textContent = isTimeout ? 'TIMEOUT' : 'ZIEL';
         timeEl.textContent = item.data.formatted_time || (isTimeout ? 'TIMEOUT' : '--:--.--');
+        timeBlock.appendChild(timeEl);
+
+        if (!isTimeout && item.data.delta_formatted) {
+          const deltaEl = document.createElement('div');
+          deltaEl.className = `delta-badge ${item.data.is_new_best ? 'is-best' : 'is-slower'}`;
+          deltaEl.textContent = item.data.delta_formatted;
+          timeBlock.appendChild(deltaEl);
+        }
       }
 
-      head.appendChild(bibEl);
-      head.appendChild(statusEl);
-      card.appendChild(head);
-      card.appendChild(timeEl);
+      bibBlock.appendChild(bibNum);
+      bibBlock.appendChild(badge);
+      card.appendChild(bibBlock);
+      card.appendChild(timeBlock);
       frag.appendChild(card);
     }
 
@@ -191,15 +183,6 @@
         entry.el.textContent = formatLiveStopwatch(nowServer - entry.startEpochMs);
       }
     }
-
-    if (state.display_state === 'HOLD' && holdEndClientMs > 0 && state.hold_total_ms > 0) {
-      const rem = Math.max(0, holdEndClientMs - Date.now());
-      const ratio = Math.max(0, Math.min(1, rem / state.hold_total_ms));
-      holdBarFillEl.style.transform = `scaleX(${ratio.toFixed(4)})`;
-    } else {
-      holdBarFillEl.style.transform = 'scaleX(0)';
-    }
-
     window.requestAnimationFrame(tick);
   }
 
@@ -212,8 +195,6 @@
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsURL = `${proto}//${window.location.host}/ws`;
 
-    connDotEl.className = 'conn-dot reconnecting';
-
     try {
       ws = new WebSocket(wsURL);
     } catch (_err) {
@@ -223,29 +204,23 @@
 
     ws.onopen = () => {
       reconnectDelayMs = 500;
-      connDotEl.className = 'conn-dot connected';
     };
 
     ws.onmessage = (evt) => {
       try {
         const snap = JSON.parse(evt.data);
         applySnapshot(snap);
-      } catch (_err) {
-        // Ignore malformed frame
-      }
+      } catch (_err) {}
     };
 
     ws.onclose = () => {
-      connDotEl.className = 'conn-dot reconnecting';
       scheduleReconnect();
     };
 
     ws.onerror = () => {
       try {
         ws.close();
-      } catch (_err) {
-        // Ignore close error
-      }
+      } catch (_err) {}
     };
   }
 
@@ -258,7 +233,6 @@
     reconnectDelayMs = Math.min(reconnectDelayMs * 1.6, 5000);
   }
 
-  // Initial HTTP state fetch as fallback before WS opens, then start WS + rAF loop.
   fetch('/api/state')
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
@@ -269,4 +243,3 @@
   connectWS();
   window.requestAnimationFrame(tick);
 })();
-

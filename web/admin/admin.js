@@ -2,7 +2,10 @@
   'use strict';
 
   const wsPill = document.getElementById('ws-pill');
+  const buildPill = document.getElementById('build-pill');
   const toastEl = document.getElementById('toast');
+  const restartBanner = document.getElementById('restart-banner');
+  const restartBannerText = document.getElementById('restart-banner-text');
 
   const kpiDisplay = document.getElementById('kpi-display');
   const kpiHold = document.getElementById('kpi-hold');
@@ -12,12 +15,22 @@
   const kpiSerialDetail = document.getElementById('kpi-serial-detail');
   const kpiSignage = document.getElementById('kpi-signage');
   const kpiSignageDetail = document.getElementById('kpi-signage-detail');
+  const kpiBestTime = document.getElementById('kpi-best-time');
+  const kpiBestBib = document.getElementById('kpi-best-bib');
+  const onvifClockMeta = document.getElementById('onvif-clock-meta');
+  const systemLogsPre = document.getElementById('system-logs-pre');
+  const chkAutoLogs = document.getElementById('chk-auto-logs');
 
   const simBibInput = document.getElementById('sim-bib');
   const simAutoInc = document.getElementById('sim-auto-inc');
   const activeRunnersEl = document.getElementById('active-runners-list');
   const sessionResultsEl = document.getElementById('session-results-list');
   const simRawInput = document.getElementById('sim-raw-input');
+
+  const overlayAlphaSlider = document.getElementById('overlay-alpha-slider');
+  const overlayAlphaVal = document.getElementById('overlay-alpha-val');
+  const overlayAlphaRaw = document.getElementById('overlay-alpha-raw');
+  const overlayAlphaURL = document.getElementById('overlay-alpha-url');
 
   const onvifPresetsEl = document.getElementById('onvif-presets-list');
   const signageLayoutsEl = document.getElementById('signage-layouts');
@@ -28,6 +41,25 @@
 
   const brightnessSlider = document.getElementById('brightness-slider');
   const brightnessVal = document.getElementById('brightness-val');
+
+  // Update elements
+  const updateBuildMeta = document.getElementById('update-build-meta');
+  const githubReleaseInfo = document.getElementById('github-release-info');
+  const updateFileInput = document.getElementById('update-file-input');
+  const btnRollback = document.getElementById('btn-update-rollback');
+  const rollbackHint = document.getElementById('rollback-hint');
+
+  // Expert config elements
+  const btnExpertToggle = document.getElementById('btn-expert-toggle');
+  const expertChevron = document.getElementById('expert-chevron');
+  const expertBody = document.getElementById('expert-body');
+  const configPathHint = document.getElementById('config-path-hint');
+  const tabCfgForm = document.getElementById('tab-cfg-form');
+  const tabCfgRaw = document.getElementById('tab-cfg-raw');
+  const cfgFormView = document.getElementById('cfg-form-view');
+  const cfgRawView = document.getElementById('cfg-raw-view');
+  const cfgRawTextarea = document.getElementById('cfg-raw-textarea');
+  const cfgRestartNote = document.getElementById('cfg-restart-note');
 
   const rawLinesBody = document.getElementById('raw-lines-body');
   const runsBody = document.getElementById('runs-body');
@@ -42,16 +74,23 @@
     hold_remaining_ms: 0,
     hold_total_ms: 30000,
     max_concurrent_runners: 6,
+    overlay: { card_alpha: 0.58, border_alpha: 0.45, text_shadow_strength: 0.85 },
     active_runs: [],
     session_results: []
   };
+  let currentConfig = null;
+  let activeConfigTab = 'form';
+  let alphaPreviewTimer = null;
+  let isDraggingAlpha = false;
   let clockOffsetMs = 0;
   let holdEndClientMs = 0;
   let clockNodes = [];
   let toastTimer = null;
   let screenshotTimer = null;
+  let logsTimer = null;
   let ws = null;
   let reconnectDelay = 600;
+  let waitingForRestart = false;
 
   function showToast(msg, isError = false) {
     toastEl.textContent = msg;
@@ -60,7 +99,7 @@
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastEl.hidden = true;
-    }, 3400);
+    }, 3800);
   }
 
   async function apiCall(method, url, body) {
@@ -94,6 +133,71 @@
       .replaceAll('"', '&quot;');
   }
 
+  // --- Graceful Restart Banner & Auto-Reload ---
+  function startRestartWait(customMsg) {
+    waitingForRestart = true;
+    restartBannerText.textContent =
+      customMsg || 'Daemon startet neu… Seite wird automatisch neu geladen, sobald der Server wieder erreichbar ist.';
+    restartBanner.hidden = false;
+
+    // Wait briefly for the daemon to shut down before polling /api/system/info.
+    setTimeout(() => {
+      const poll = async () => {
+        try {
+          const r = await fetch(`/api/system/info?t=${Date.now()}`, { cache: 'no-store' });
+          if (r.ok) {
+            window.location.reload();
+            return;
+          }
+        } catch (_err) {
+          // Still restarting
+        }
+        setTimeout(poll, 700);
+      };
+      poll();
+    }, 1000);
+  }
+
+  // --- Overlay Alpha Slider ---
+  function updateAlphaDisplay(alpha) {
+    const clamped = Math.max(0, Math.min(1, Number(alpha)));
+    const pct = Math.round(clamped * 100);
+    overlayAlphaSlider.value = String(pct);
+    overlayAlphaVal.textContent = `${pct} %`;
+    overlayAlphaRaw.textContent = clamped.toFixed(2);
+    overlayAlphaURL.textContent = `/overlay/timing?alpha=${clamped.toFixed(2)}`;
+  }
+
+  function sendOverlayAlpha(alpha, save) {
+    return apiCall('POST', '/api/overlay/alpha', {
+      card_alpha: Number(alpha.toFixed(2)),
+      save: Boolean(save)
+    });
+  }
+
+  overlayAlphaSlider.addEventListener('pointerdown', () => { isDraggingAlpha = true; });
+  overlayAlphaSlider.addEventListener('pointerup', () => { isDraggingAlpha = false; });
+  overlayAlphaSlider.addEventListener('input', () => {
+    const alpha = parseInt(overlayAlphaSlider.value, 10) / 100;
+    updateAlphaDisplay(alpha);
+    if (alphaPreviewTimer) clearTimeout(alphaPreviewTimer);
+    alphaPreviewTimer = setTimeout(() => {
+      sendOverlayAlpha(alpha, false).catch(() => {});
+    }, 60);
+  });
+
+  document.getElementById('btn-overlay-alpha-save').onclick = async () => {
+    const alpha = parseInt(overlayAlphaSlider.value, 10) / 100;
+    try {
+      await sendOverlayAlpha(alpha, true);
+      showToast(`Overlay-Deckkraft ${Math.round(alpha * 100)} % dauerhaft in config.json gespeichert`);
+      loadConfig();
+    } catch (err) {
+      showToast(`Speichern fehlgeschlagen: ${err.message}`, true);
+    }
+  };
+
+  // --- Snapshot Rendering ---
   function applySnapshot(snap) {
     const now = Date.now();
     if (snap.server_now_ms) {
@@ -106,12 +210,18 @@
       hold_remaining_ms: snap.hold_remaining_ms || 0,
       hold_total_ms: snap.hold_total_ms || 30000,
       max_concurrent_runners: snap.max_concurrent_runners || 6,
+      overlay: snap.overlay || snapshot.overlay,
+      daily_best: snap.daily_best || null,
       active_runs: Array.isArray(snap.active_runs) ? snap.active_runs : [],
       session_results: Array.isArray(snap.session_results) ? snap.session_results : []
     };
     holdEndClientMs = snapshot.display_state === 'HOLD' && snapshot.hold_remaining_ms > 0
       ? now + snapshot.hold_remaining_ms
       : 0;
+
+    if (!isDraggingAlpha && snapshot.overlay && typeof snapshot.overlay.card_alpha === 'number') {
+      updateAlphaDisplay(snapshot.overlay.card_alpha);
+    }
 
     renderSnapshot();
   }
@@ -130,7 +240,14 @@
     const count = snapshot.active_runs.length;
     kpiActiveCount.textContent = `${count} / ${snapshot.max_concurrent_runners} aktive Läufer`;
 
-    // Active runners list
+    if (snapshot.daily_best && snapshot.daily_best.formatted_time) {
+      kpiBestTime.textContent = snapshot.daily_best.formatted_time;
+      kpiBestBib.textContent = `Bib #${snapshot.daily_best.bib} (Lauf #${snapshot.daily_best.run_number || '-'})`;
+    } else {
+      kpiBestTime.textContent = '—';
+      kpiBestBib.textContent = 'Noch kein Lauf heute';
+    }
+
     clockNodes = [];
     if (count === 0) {
       activeRunnersEl.innerHTML = '<div class="muted-empty">Keine Läufer aktiv.</div>';
@@ -181,14 +298,14 @@
       activeRunnersEl.replaceChildren(frag);
     }
 
-    // Session results chips
     if (snapshot.session_results.length === 0) {
       sessionResultsEl.innerHTML = '<span class="muted-empty">Noch keine Ergebnisse in dieser Welle.</span>';
     } else {
       sessionResultsEl.innerHTML = snapshot.session_results
         .map((r) => {
           const cls = r.status === 'TIMEOUT' ? 'badge-warn' : 'badge-ok';
-          return `<span class="badge ${cls}">#${r.bib}: ${escapeHTML(r.formatted_time)}</span>`;
+          const delta = r.delta_formatted ? ` (${r.delta_formatted})` : '';
+          return `<span class="badge ${cls}">#${r.bib}: ${escapeHTML(r.formatted_time)}${escapeHTML(delta)}</span>`;
         })
         .join('');
     }
@@ -210,9 +327,440 @@
     window.requestAnimationFrame(tickClocks);
   }
 
-  // --- Data Refreshers ---
+  // --- System Info, ONVIF Clock & Live Logs ---
+  function renderOnvifClock(onvif) {
+    if (!onvif) return;
+    if (onvif.dry_run) {
+      onvifClockMeta.textContent = 'ONVIF Zeitversatz: 0 ms (Dry-Run)';
+      return;
+    }
+    if (onvif.synced) {
+      const ms = onvif.clock_offset_ms || 0;
+      const sign = ms > 0 ? '+' : '';
+      const sec = (ms / 1000).toFixed(2);
+      onvifClockMeta.textContent = `ONVIF Zeitversatz: ${sign}${ms} ms (${sign}${sec} s) · Synchronisiert: ${(onvif.synced_at || '').replace('T', ' ').slice(0, 19)}`;
+    } else if (onvif.last_error) {
+      onvifClockMeta.textContent = `ONVIF Zeitversatz: nicht synchronisiert (${onvif.last_error})`;
+    } else {
+      onvifClockMeta.textContent = 'ONVIF Zeitversatz: noch nicht synchronisiert (0 ms)';
+    }
+  }
 
+  async function loadSystemInfo() {
+    try {
+      const data = await apiCall('GET', '/api/system/info');
+      const b = data.build || {};
+      buildPill.textContent = `${b.version || 'dev'} (${b.commit || '?'}) · ${b.os || 'linux'}/${b.arch || '?'}`;
+      updateBuildMeta.textContent = `Aktiv: ${b.version} (${b.commit}) · ${b.os}/${b.arch} · Binary: ${b.exe_path || '-'}`;
+      btnRollback.disabled = !b.backup_exists;
+      rollbackHint.textContent = b.backup_exists
+        ? 'Vorherige Binary (.bak) vorhanden — 1-Klick-Rollback bereit.'
+        : 'Kein Backup (.bak) vorhanden.';
+      if (data.onvif) {
+        renderOnvifClock(data.onvif);
+      }
+    } catch (_err) {}
+  }
+
+  async function refreshSystemLogs() {
+    if (waitingForRestart) return;
+    try {
+      const data = await apiCall('GET', '/api/system/logs?limit=150');
+      const lines = data.lines || [];
+      systemLogsPre.textContent = lines.length > 0 ? lines.join('\n') : 'Noch keine Logzeilen im Ringbuffer.';
+      systemLogsPre.scrollTop = systemLogsPre.scrollHeight;
+    } catch (err) {
+      systemLogsPre.textContent = `Logs konnten nicht geladen werden: ${err.message}`;
+    }
+  }
+
+  document.getElementById('btn-refresh-logs').onclick = refreshSystemLogs;
+  chkAutoLogs.onchange = () => {
+    if (logsTimer) {
+      clearInterval(logsTimer);
+      logsTimer = null;
+    }
+    if (chkAutoLogs.checked) {
+      refreshSystemLogs();
+      logsTimer = setInterval(refreshSystemLogs, 3000);
+    }
+  };
+
+  document.getElementById('btn-reset-best').onclick = async () => {
+    if (!window.confirm('Tagesbestzeit jetzt zurücksetzen? (Gilt für alle neuen Läufe ab sofort, überlebt Neustarts)')) {
+      return;
+    }
+    try {
+      const data = await apiCall('POST', '/api/runs/reset-best');
+      if (data.snapshot) applySnapshot(data.snapshot);
+      showToast('Tagesbestzeit wurde zurückgesetzt');
+    } catch (err) {
+      showToast(`Fehler: ${err.message}`, true);
+    }
+  };
+
+  document.getElementById('btn-onvif-sync-clock').onclick = async () => {
+    try {
+      const data = await apiCall('POST', '/api/test/onvif/sync-clock');
+      renderOnvifClock(data.onvif);
+      showToast(`ONVIF-Uhrzeit synchronisiert (${data.onvif?.clock_offset_ms ?? 0} ms)`);
+    } catch (err) {
+      showToast(`ONVIF Clock-Sync fehlgeschlagen: ${err.message}`, true);
+    }
+  };
+
+  document.getElementById('btn-daemon-restart').onclick = async () => {
+    if (!window.confirm('Daemon jetzt sauber neu starten?')) return;
+    try {
+      await apiCall('POST', '/api/system/restart');
+      startRestartWait('Daemon startet neu… Verbindung wird automatisch wiederhergestellt.');
+    } catch (err) {
+      showToast(`Neustart fehlgeschlagen: ${err.message}`, true);
+    }
+  };
+
+  document.getElementById('btn-update-check').onclick = async () => {
+    githubReleaseInfo.textContent = 'Prüfe GitHub Release…';
+    try {
+      const data = await apiCall('GET', '/api/system/update/check');
+      const r = data.release || {};
+      const dateStr = (r.updated_at || r.published_at || '').replace('T', ' ').replace('Z', ' UTC');
+      const sizeMB = r.asset_size ? `${(r.asset_size / (1024 * 1024)).toFixed(1)} MB` : '-';
+      const assetBadge = r.asset_found ? `Asset OK (${sizeMB})` : `Asset "${r.asset_name}" FEHLT`;
+      const sumBadge = r.has_checksums ? 'SHA256SUMS.txt OK' : 'SHA256SUMS.txt FEHLT';
+      githubReleaseInfo.textContent =
+        `Repo: ${r.repo} · Tag: ${r.tag_name} (${r.name || '-'}) · Stand: ${dateStr} · ${assetBadge} · ${sumBadge}`;
+      showToast(`GitHub Release ${r.tag_name} geprüft`);
+    } catch (err) {
+      githubReleaseInfo.textContent = `Fehler bei GitHub-Prüfung: ${err.message}`;
+      showToast(`Update-Prüfung fehlgeschlagen: ${err.message}`, true);
+    }
+  };
+
+  document.getElementById('btn-update-github').onclick = async () => {
+    if (!window.confirm('Update direkt von GitHub laden, prüfen und Daemon danach neu starten?')) return;
+    githubReleaseInfo.textContent = 'Lade Binary & SHA256SUMS.txt, prüfe ELF-Architektur & --version…';
+    try {
+      const data = await apiCall('POST', '/api/system/update/github');
+      const ver = data.result?.installed_version || 'neue Version';
+      startRestartWait(`Update installiert (${ver}) — Daemon startet neu…`);
+    } catch (err) {
+      githubReleaseInfo.textContent = `Update abgebrochen: ${err.message}`;
+      showToast(`GitHub-Update fehlgeschlagen: ${err.message}`, true);
+    }
+  };
+
+  document.getElementById('btn-update-upload').onclick = async () => {
+    const file = updateFileInput.files && updateFileInput.files[0];
+    if (!file) {
+      showToast('Bitte zuerst eine Linux-Binary auswählen', true);
+      return;
+    }
+    if (!window.confirm(`Datei "${file.name}" prüfen und als neue Daemon-Binary installieren?`)) return;
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+      showToast('Upload läuft — prüfe ELF-Architektur & --version…');
+      const resp = await fetch('/api/system/update/upload', { method: 'POST', body: formData });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok === false) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      const ver = data.result?.installed_version || file.name;
+      startRestartWait(`Upload installiert (${ver}) — Daemon startet neu…`);
+    } catch (err) {
+      showToast(`Upload abgelehnt: ${err.message}`, true);
+    }
+  };
+
+  btnRollback.onclick = async () => {
+    if (!window.confirm('Wirklich auf die vorherige Binary (.bak) zurückrollen und neu starten?')) return;
+    try {
+      const data = await apiCall('POST', '/api/system/update/rollback');
+      const ver = data.result?.installed_version || 'Backup';
+      startRestartWait(`Rollback ausgeführt (${ver}) — Daemon startet neu…`);
+    } catch (err) {
+      showToast(`Rollback fehlgeschlagen: ${err.message}`, true);
+    }
+  };
+
+  // --- Expert Settings (config.json) ---
+  function setVal(id, val) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (el.type === 'checkbox') {
+      el.checked = Boolean(val);
+    } else {
+      el.value = val === undefined || val === null ? '' : String(val);
+    }
+  }
+
+  function getVal(id) {
+    const el = document.getElementById(id);
+    if (!el) return '';
+    return el.type === 'checkbox' ? el.checked : el.value;
+  }
+
+  function parseIntList(str) {
+    return String(str)
+      .split(',')
+      .map((s) => parseInt(s.trim(), 10))
+      .filter((n) => !Number.isNaN(n));
+  }
+
+  function populateConfigForm(cfg) {
+    if (!cfg) return;
+    setVal('cfg-serial-enabled', cfg.serial?.enabled);
+    setVal('cfg-serial-device', cfg.serial?.device);
+    setVal('cfg-serial-baud', cfg.serial?.baud_rate);
+    setVal('cfg-serial-start-ch', (cfg.serial?.start_channels || [3]).join(', '));
+    setVal('cfg-serial-finish-ch', (cfg.serial?.finish_channels || [4]).join(', '));
+    setVal('cfg-serial-reconnect', cfg.serial?.reconnect_interval_seconds);
+    setVal('cfg-serial-dtr', cfg.serial?.set_dtr);
+    setVal('cfg-serial-rts', cfg.serial?.set_rts);
+    setVal('cfg-serial-ack', cfg.serial?.send_ack);
+    setVal('cfg-serial-checksum', cfg.serial?.verify_checksum);
+
+    setVal('cfg-timing-timeout', cfg.timing?.runner_timeout_seconds);
+    setVal('cfg-timing-hold', cfg.timing?.post_run_hold_seconds);
+    setVal('cfg-timing-cam-delay', cfg.timing?.camera_reset_delay_seconds);
+    setVal('cfg-timing-min-run', cfg.timing?.min_run_seconds);
+    setVal('cfg-timing-max-runners', cfg.timing?.max_concurrent_runners);
+    setVal('cfg-timing-ttl', cfg.timing?.recently_finished_ttl_seconds);
+    setVal('cfg-timing-restart-bib', cfg.timing?.restart_active_bib);
+    setVal('cfg-timing-clear-wave', cfg.timing?.clear_results_on_new_wave);
+
+    setVal('cfg-onvif-endpoint', cfg.onvif?.endpoint);
+    setVal('cfg-onvif-user', cfg.onvif?.username);
+    setVal('cfg-onvif-pass', cfg.onvif?.password);
+    setVal('cfg-onvif-profile', cfg.onvif?.profile_token);
+    setVal('cfg-onvif-preset-start', cfg.onvif?.preset_start_token);
+    setVal('cfg-onvif-preset-pano', cfg.onvif?.preset_panorama_token);
+    setVal('cfg-onvif-timeout', cfg.onvif?.timeout_seconds);
+    setVal('cfg-onvif-retries', cfg.onvif?.retry_count);
+    setVal('cfg-onvif-dryrun', cfg.onvif?.dry_run);
+
+    setVal('cfg-signage-url', cfg.signage?.base_url);
+    setVal('cfg-signage-user', cfg.signage?.username);
+    setVal('cfg-signage-pass', cfg.signage?.password);
+    setVal('cfg-signage-idle', cfg.signage?.layout_idle);
+    setVal('cfg-signage-timing', cfg.signage?.layout_timing);
+    setVal('cfg-signage-length', cfg.signage?.layout_timing_length_seconds);
+    setVal('cfg-signage-timeout', cfg.signage?.timeout_seconds);
+    setVal('cfg-signage-clear-idle', cfg.signage?.use_layout_clear_for_idle);
+    setVal('cfg-signage-beep-start', cfg.signage?.beep_on_start);
+    setVal('cfg-signage-beep-finish', cfg.signage?.beep_on_finish);
+    setVal('cfg-signage-dryrun', cfg.signage?.dry_run);
+
+    setVal('cfg-overlay-alpha', cfg.overlay?.card_alpha);
+    setVal('cfg-overlay-border', cfg.overlay?.border_alpha);
+    setVal('cfg-overlay-shadow', cfg.overlay?.text_shadow_strength);
+
+    setVal('cfg-updater-repo', cfg.updater?.github_repo);
+    setVal('cfg-updater-tag', cfg.updater?.release_tag);
+    setVal('cfg-updater-asset', cfg.updater?.asset_name);
+    setVal('cfg-updater-token', cfg.updater?.github_token);
+
+    setVal('cfg-web-listen', cfg.web?.listen_addr);
+    setVal('cfg-storage-db', cfg.storage?.db_path);
+    setVal('cfg-log-level', cfg.logging?.level);
+    setVal('cfg-log-file', cfg.logging?.file_path);
+    setVal('cfg-log-max-mb', cfg.logging?.max_size_mb);
+    setVal('cfg-log-backups', cfg.logging?.max_backups);
+
+    cfgRawTextarea.value = JSON.stringify(cfg, null, 2);
+  }
+
+  function readConfigFromForm() {
+    const base = currentConfig ? JSON.parse(JSON.stringify(currentConfig)) : {};
+    return {
+      ...base,
+      serial: {
+        ...(base.serial || {}),
+        enabled: getVal('cfg-serial-enabled'),
+        device: getVal('cfg-serial-device').trim(),
+        baud_rate: parseInt(getVal('cfg-serial-baud'), 10),
+        set_dtr: getVal('cfg-serial-dtr'),
+        set_rts: getVal('cfg-serial-rts'),
+        send_ack: getVal('cfg-serial-ack'),
+        verify_checksum: getVal('cfg-serial-checksum'),
+        start_channels: parseIntList(getVal('cfg-serial-start-ch')),
+        finish_channels: parseIntList(getVal('cfg-serial-finish-ch')),
+        reconnect_interval_seconds: parseInt(getVal('cfg-serial-reconnect'), 10)
+      },
+      timing: {
+        ...(base.timing || {}),
+        runner_timeout_seconds: parseInt(getVal('cfg-timing-timeout'), 10),
+        post_run_hold_seconds: parseInt(getVal('cfg-timing-hold'), 10),
+        camera_reset_delay_seconds: parseInt(getVal('cfg-timing-cam-delay'), 10),
+        min_run_seconds: parseFloat(getVal('cfg-timing-min-run')),
+        restart_active_bib: getVal('cfg-timing-restart-bib'),
+        clear_results_on_new_wave: getVal('cfg-timing-clear-wave'),
+        max_concurrent_runners: parseInt(getVal('cfg-timing-max-runners'), 10),
+        recently_finished_ttl_seconds: parseInt(getVal('cfg-timing-ttl'), 10)
+      },
+      signage: {
+        ...(base.signage || {}),
+        base_url: getVal('cfg-signage-url').trim(),
+        username: getVal('cfg-signage-user').trim(),
+        password: getVal('cfg-signage-pass'),
+        layout_idle: getVal('cfg-signage-idle').trim(),
+        layout_timing: getVal('cfg-signage-timing').trim(),
+        layout_timing_length_seconds: parseInt(getVal('cfg-signage-length'), 10),
+        use_layout_clear_for_idle: getVal('cfg-signage-clear-idle'),
+        beep_on_start: getVal('cfg-signage-beep-start'),
+        beep_on_finish: getVal('cfg-signage-beep-finish'),
+        timeout_seconds: parseInt(getVal('cfg-signage-timeout'), 10),
+        dry_run: getVal('cfg-signage-dryrun')
+      },
+      onvif: {
+        ...(base.onvif || {}),
+        endpoint: getVal('cfg-onvif-endpoint').trim(),
+        username: getVal('cfg-onvif-user').trim(),
+        password: getVal('cfg-onvif-pass'),
+        profile_token: getVal('cfg-onvif-profile').trim(),
+        preset_start_token: getVal('cfg-onvif-preset-start').trim(),
+        preset_panorama_token: getVal('cfg-onvif-preset-pano').trim(),
+        timeout_seconds: parseInt(getVal('cfg-onvif-timeout'), 10),
+        retry_count: parseInt(getVal('cfg-onvif-retries'), 10),
+        dry_run: getVal('cfg-onvif-dryrun')
+      },
+      overlay: {
+        card_alpha: parseFloat(getVal('cfg-overlay-alpha')),
+        border_alpha: parseFloat(getVal('cfg-overlay-border')),
+        text_shadow_strength: parseFloat(getVal('cfg-overlay-shadow'))
+      },
+      updater: {
+        github_repo: getVal('cfg-updater-repo').trim(),
+        release_tag: getVal('cfg-updater-tag').trim(),
+        asset_name: getVal('cfg-updater-asset').trim(),
+        github_token: getVal('cfg-updater-token').trim()
+      },
+      storage: {
+        ...(base.storage || {}),
+        db_path: getVal('cfg-storage-db').trim()
+      },
+      web: {
+        ...(base.web || {}),
+        listen_addr: getVal('cfg-web-listen').trim()
+      },
+      logging: {
+        ...(base.logging || {}),
+        level: getVal('cfg-log-level').trim(),
+        file_path: getVal('cfg-log-file').trim(),
+        max_size_mb: parseInt(getVal('cfg-log-max-mb'), 10),
+        max_backups: parseInt(getVal('cfg-log-backups'), 10)
+      }
+    };
+  }
+
+  async function loadConfig() {
+    try {
+      const data = await apiCall('GET', '/api/config');
+      currentConfig = data.config;
+      if (data.config_path) {
+        configPathHint.textContent = `Datei: ${data.config_path} (Backup wird automatisch als .bak gespeichert)`;
+      }
+      populateConfigForm(currentConfig);
+      if (currentConfig?.overlay && typeof currentConfig.overlay.card_alpha === 'number') {
+        updateAlphaDisplay(currentConfig.overlay.card_alpha);
+      }
+    } catch (err) {
+      showToast(`Konfiguration laden fehlgeschlagen: ${err.message}`, true);
+    }
+  }
+
+  async function saveConfig(andRestart) {
+    let payload;
+    try {
+      if (activeConfigTab === 'raw') {
+        payload = JSON.parse(cfgRawTextarea.value);
+      } else {
+        payload = readConfigFromForm();
+      }
+    } catch (err) {
+      showToast(`Ungültiges JSON: ${err.message}`, true);
+      return;
+    }
+
+    try {
+      const data = await apiCall('PUT', '/api/config', payload);
+      currentConfig = data.config;
+      populateConfigForm(currentConfig);
+
+      if (andRestart) {
+        await apiCall('POST', '/api/system/restart');
+        startRestartWait('Konfiguration gespeichert — Daemon startet neu…');
+        return;
+      }
+
+      if (data.restart_required) {
+        const reasons = (data.restart_reasons || []).join(', ');
+        cfgRestartNote.textContent =
+          `Gespeichert (inkl. Backup). Für geänderte Felder (${reasons}) ist ein Daemon-Neustart erforderlich.`;
+        cfgRestartNote.hidden = false;
+        showToast('Konfiguration gespeichert (Neustart empfohlen)');
+      } else {
+        cfgRestartNote.hidden = true;
+        showToast('Konfiguration gespeichert & sofort live übernommen!');
+      }
+      refreshSignageStatusAndLayouts();
+    } catch (err) {
+      showToast(`Speichern fehlgeschlagen: ${err.message}`, true);
+    }
+  }
+
+  btnExpertToggle.onclick = () => {
+    const isOpen = !expertBody.hidden;
+    expertBody.hidden = isOpen;
+    btnExpertToggle.setAttribute('aria-expanded', String(!isOpen));
+    expertChevron.textContent = isOpen ? '▸' : '▾';
+    if (!isOpen && !currentConfig) {
+      loadConfig();
+    }
+  };
+
+  tabCfgForm.onclick = () => {
+    if (activeConfigTab === 'raw') {
+      try {
+        currentConfig = JSON.parse(cfgRawTextarea.value);
+        populateConfigForm(currentConfig);
+      } catch (err) {
+        showToast(`JSON-Syntaxfehler im Raw-Editor: ${err.message}`, true);
+        return;
+      }
+    }
+    activeConfigTab = 'form';
+    cfgFormView.hidden = false;
+    cfgRawView.hidden = true;
+    tabCfgForm.className = 'btn btn-sm btn-primary';
+    tabCfgRaw.className = 'btn btn-sm btn-ghost';
+  };
+
+  tabCfgRaw.onclick = () => {
+    if (activeConfigTab === 'form') {
+      currentConfig = readConfigFromForm();
+      cfgRawTextarea.value = JSON.stringify(currentConfig, null, 2);
+    }
+    activeConfigTab = 'raw';
+    cfgFormView.hidden = true;
+    cfgRawView.hidden = false;
+    tabCfgForm.className = 'btn btn-sm btn-ghost';
+    tabCfgRaw.className = 'btn btn-sm btn-primary';
+  };
+
+  document.getElementById('btn-cfg-reload').onclick = () => {
+    loadConfig();
+    showToast('Konfiguration neu geladen');
+  };
+  document.getElementById('btn-cfg-save').onclick = () => saveConfig(false);
+  document.getElementById('btn-cfg-save-restart').onclick = () => saveConfig(true);
+
+  // --- Data Refreshers ---
   async function refreshRawLines() {
+    if (waitingForRestart) return;
     try {
       const data = await apiCall('GET', '/api/raw-lines?limit=25');
       const st = data.status || {};
@@ -247,9 +795,7 @@
           </tr>`;
         })
         .join('');
-    } catch (err) {
-      // silent during background poll
-    }
+    } catch (_err) {}
   }
 
   function buildRunsQuery(limit) {
@@ -262,6 +808,7 @@
 
   async function refreshRuns() {
     exportCSVLink.href = `/api/runs.csv?${buildRunsQuery(1000)}`;
+    if (waitingForRestart) return;
     try {
       const data = await apiCall('GET', `/api/runs?${buildRunsQuery(25)}`);
       const runs = data.runs || [];
@@ -320,7 +867,7 @@
       } else {
         signageDeviceMetaEl.textContent = st.error ? `Fehler: ${st.error}` : '';
       }
-    } catch (err) {
+    } catch (_err) {
       kpiSignage.textContent = 'FEHLER';
       kpiSignage.style.color = '#ef4444';
     }
@@ -357,7 +904,6 @@
   }
 
   // --- Simulation Actions ---
-
   async function simulateStart(bib, allowIncrement = true) {
     try {
       await apiCall('POST', '/api/sim/start', { bib });
@@ -393,7 +939,6 @@
   }
 
   // --- Button Handlers ---
-
   document.getElementById('btn-sim-start').onclick = () => {
     const bib = parseInt(simBibInput.value, 10);
     if (!bib || bib <= 0) {
@@ -614,8 +1159,10 @@
     ws.onclose = () => {
       wsPill.textContent = 'WS: Getrennt';
       wsPill.className = 'pill badge-err';
-      setTimeout(connectWS, reconnectDelay);
-      reconnectDelay = Math.min(reconnectDelay * 1.6, 5000);
+      if (!waitingForRestart) {
+        setTimeout(connectWS, reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 1.6, 5000);
+      }
     };
 
     ws.onerror = () => {
@@ -625,10 +1172,12 @@
 
   // Initial loads
   connectWS();
+  loadSystemInfo();
+  loadConfig();
   refreshRawLines();
   refreshRuns();
+  refreshSystemLogs();
   refreshSignageStatusAndLayouts();
   setInterval(refreshRawLines, 4000);
   window.requestAnimationFrame(tickClocks);
 })();
-

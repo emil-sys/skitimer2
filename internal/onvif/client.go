@@ -31,16 +31,29 @@ type Profile struct {
 	HasPTZ bool   `json:"has_ptz"`
 }
 
+// ClockStatus exposes the ONVIF camera time synchronization state to /admin.
+type ClockStatus struct {
+	Synced        bool   `json:"synced"`
+	ClockOffsetMs int64  `json:"clock_offset_ms"`
+	SyncedAt      string `json:"synced_at,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+	DryRun        bool   `json:"dry_run"`
+}
+
 // Client is a pure-Go ONVIF SOAP 1.2 PTZ client with WS-Security UsernameToken digest auth.
 type Client struct {
 	cfg    config.ONVIFConfig
 	http   *http.Client
 	logger *slog.Logger
 
-	mu           sync.Mutex
-	mediaURL     string
-	ptzURL       string
-	profileToken string
+	mu            sync.Mutex
+	mediaURL      string
+	ptzURL        string
+	profileToken  string
+	clockOffset   time.Duration
+	clockSynced   bool
+	clockSyncedAt time.Time
+	lastClockErr  string
 }
 
 // NewClient creates a new ONVIF PTZ client.
@@ -62,24 +75,158 @@ func NewClient(cfg config.ONVIFConfig, logger *slog.Logger) *Client {
 	}
 }
 
+// UpdateConfig hot-reloads ONVIF endpoint, credentials, presets, timeouts, and dry-run mode.
+func (c *Client) UpdateConfig(cfg config.ONVIFConfig) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	endpointChanged := c.cfg.Endpoint != cfg.Endpoint ||
+		c.cfg.Username != cfg.Username ||
+		c.cfg.Password != cfg.Password ||
+		strings.TrimSpace(c.cfg.ProfileToken) != strings.TrimSpace(cfg.ProfileToken)
+	c.cfg = cfg
+	timeout := time.Duration(cfg.TimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = 4 * time.Second
+	}
+	c.http = &http.Client{Timeout: timeout}
+	if endpointChanged {
+		c.mediaURL = ""
+		c.ptzURL = ""
+		c.profileToken = strings.TrimSpace(cfg.ProfileToken)
+		c.clockSynced = false
+	}
+}
+
+// Status returns the current ONVIF clock synchronization status for /admin.
+func (c *Client) Status() ClockStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := ClockStatus{
+		Synced:        c.clockSynced,
+		ClockOffsetMs: c.clockOffset.Milliseconds(),
+		LastError:     c.lastClockErr,
+		DryRun:        c.cfg.DryRun,
+	}
+	if !c.clockSyncedAt.IsZero() {
+		st.SyncedAt = c.clockSyncedAt.Format(time.RFC3339)
+	}
+	return st
+}
+
+// SyncClock performs an unauthenticated ONVIF GetSystemDateAndTime call against the
+// device service, extracts UTCDateTime, and stores clockOffset = cameraUTC - localUTC.
+func (c *Client) SyncClock(ctx context.Context) (time.Duration, error) {
+	cfg, _ := c.getConfig()
+	if cfg.DryRun {
+		c.mu.Lock()
+		c.clockOffset = 0
+		c.clockSynced = true
+		c.clockSyncedAt = time.Now()
+		c.lastClockErr = ""
+		c.mu.Unlock()
+		return 0, nil
+	}
+	if cfg.Endpoint == "" {
+		return 0, fmt.Errorf("onvif: endpoint is not configured")
+	}
+
+	body := `<tds:GetSystemDateAndTime xmlns:tds="http://www.onvif.org/ver10/device/wsdl"/>`
+	raw, _, err := c.doSOAPRaw(ctx, cfg.Endpoint, "http://www.onvif.org/ver10/device/wsdl/GetSystemDateAndTime", body, false)
+	if err != nil {
+		c.mu.Lock()
+		c.lastClockErr = err.Error()
+		c.mu.Unlock()
+		return 0, fmt.Errorf("onvif GetSystemDateAndTime: %w", err)
+	}
+
+	var resp struct {
+		Body struct {
+			GetSystemDateAndTimeResponse struct {
+				SystemDateAndTime struct {
+					UTCDateTime *struct {
+						Time struct {
+							Hour   int `xml:"Hour"`
+							Minute int `xml:"Minute"`
+							Second int `xml:"Second"`
+						} `xml:"Time"`
+						Date struct {
+							Year  int `xml:"Year"`
+							Month int `xml:"Month"`
+							Day   int `xml:"Day"`
+						} `xml:"Date"`
+					} `xml:"UTCDateTime"`
+				} `xml:"SystemDateAndTime"`
+			} `xml:"GetSystemDateAndTimeResponse"`
+		} `xml:"Body"`
+	}
+	if err := xml.Unmarshal(raw, &resp); err != nil {
+		c.mu.Lock()
+		c.lastClockErr = err.Error()
+		c.mu.Unlock()
+		return 0, fmt.Errorf("decode ONVIF GetSystemDateAndTime: %w", err)
+	}
+
+	utc := resp.Body.GetSystemDateAndTimeResponse.SystemDateAndTime.UTCDateTime
+	if utc == nil || utc.Date.Year <= 0 || utc.Date.Month < 1 || utc.Date.Month > 12 || utc.Date.Day < 1 || utc.Date.Day > 31 {
+		err := fmt.Errorf("onvif GetSystemDateAndTime returned missing or invalid UTCDateTime")
+		c.mu.Lock()
+		c.lastClockErr = err.Error()
+		c.mu.Unlock()
+		return 0, err
+	}
+
+	cameraUTC := time.Date(
+		utc.Date.Year,
+		time.Month(utc.Date.Month),
+		utc.Date.Day,
+		utc.Time.Hour,
+		utc.Time.Minute,
+		utc.Time.Second,
+		0,
+		time.UTC,
+	)
+	offset := cameraUTC.Sub(time.Now().UTC())
+
+	c.mu.Lock()
+	c.clockOffset = offset
+	c.clockSynced = true
+	c.clockSyncedAt = time.Now()
+	c.lastClockErr = ""
+	c.mu.Unlock()
+
+	c.logger.Info("ONVIF camera clock synchronized",
+		"camera_utc", cameraUTC.Format(time.RFC3339),
+		"clock_offset_ms", offset.Milliseconds(),
+	)
+	return offset, nil
+}
+
+func (c *Client) getConfig() (config.ONVIFConfig, *http.Client) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cfg, c.http
+}
+
 // PresetStartToken returns the configured start/autotracking preset token (default "1").
 func (c *Client) PresetStartToken() string {
-	return c.cfg.PresetStartToken
+	cfg, _ := c.getConfig()
+	return cfg.PresetStartToken
 }
 
 // PresetPanoramaToken returns the configured multi-skier panorama preset token (default "2").
 func (c *Client) PresetPanoramaToken() string {
-	return c.cfg.PresetPanoramaToken
+	cfg, _ := c.getConfig()
+	return cfg.PresetPanoramaToken
 }
 
 // GotoStartPreset moves the camera back to preset_start_token (default "1").
 func (c *Client) GotoStartPreset(ctx context.Context) error {
-	return c.GotoPreset(ctx, c.cfg.PresetStartToken)
+	return c.GotoPreset(ctx, c.PresetStartToken())
 }
 
 // GotoPanoramaPreset moves the camera immediately to preset_panorama_token (default "2").
 func (c *Client) GotoPanoramaPreset(ctx context.Context) error {
-	return c.GotoPreset(ctx, c.cfg.PresetPanoramaToken)
+	return c.GotoPreset(ctx, c.PresetPanoramaToken())
 }
 
 // GotoPreset sends an ONVIF PTZ GotoPreset SOAP 1.2 request with retry support.
@@ -89,16 +236,17 @@ func (c *Client) GotoPreset(ctx context.Context, presetToken string) error {
 		return fmt.Errorf("onvif: preset token must not be empty")
 	}
 
-	if c.cfg.DryRun {
+	cfg, _ := c.getConfig()
+	if cfg.DryRun {
 		c.logger.Info("[DRY-RUN] ONVIF GotoPreset", "preset_token", presetToken)
 		return nil
 	}
 
-	if c.cfg.Endpoint == "" {
+	if cfg.Endpoint == "" {
 		return fmt.Errorf("onvif: endpoint is not configured")
 	}
 
-	attempts := 1 + c.cfg.RetryCount
+	attempts := 1 + cfg.RetryCount
 	if attempts < 1 {
 		attempts = 1
 	}
@@ -154,7 +302,8 @@ func (c *Client) GotoPreset(ctx context.Context, presetToken string) error {
 
 // GetProfiles queries the ONVIF Media service for available media profiles.
 func (c *Client) GetProfiles(ctx context.Context) ([]Profile, error) {
-	if c.cfg.DryRun {
+	cfg, _ := c.getConfig()
+	if cfg.DryRun {
 		return []Profile{
 			{Token: "Profile_1", Name: "MainStream (dry-run)", HasPTZ: true},
 		}, nil
@@ -203,10 +352,11 @@ func (c *Client) GetProfiles(ctx context.Context) ([]Profile, error) {
 
 // GetPresets queries all configured PTZ presets on the camera for display in /admin.
 func (c *Client) GetPresets(ctx context.Context) ([]Preset, error) {
-	if c.cfg.DryRun {
+	cfg, _ := c.getConfig()
+	if cfg.DryRun {
 		return []Preset{
-			{Token: c.cfg.PresetStartToken, Name: "Start / Autotracking (dry-run)"},
-			{Token: c.cfg.PresetPanoramaToken, Name: "Panorama / Multi-Skier (dry-run)"},
+			{Token: cfg.PresetStartToken, Name: "Start / Autotracking (dry-run)"},
+			{Token: cfg.PresetPanoramaToken, Name: "Panorama / Multi-Skier (dry-run)"},
 		}, nil
 	}
 
@@ -294,6 +444,7 @@ func (c *Client) ensurePTZReady(ctx context.Context) (ptzURL string, profileToke
 // discoverServices resolves Media and PTZ XAddrs via GetServices, falling back to GetCapabilities.
 func (c *Client) discoverServices(ctx context.Context) (mediaURL string, ptzURL string, err error) {
 	c.mu.Lock()
+	endpoint := c.cfg.Endpoint
 	if c.mediaURL != "" && c.ptzURL != "" {
 		m, p := c.mediaURL, c.ptzURL
 		c.mu.Unlock()
@@ -301,17 +452,17 @@ func (c *Client) discoverServices(ctx context.Context) (mediaURL string, ptzURL 
 	}
 	c.mu.Unlock()
 
-	if c.cfg.Endpoint == "" {
+	if endpoint == "" {
 		return "", "", fmt.Errorf("onvif: endpoint is empty")
 	}
 
 	// 1. Try tds:GetServices first (modern ONVIF standard).
-	if m, p, gsErr := c.tryGetServices(ctx); gsErr == nil && (m != "" || p != "") {
+	if m, p, gsErr := c.tryGetServices(ctx, endpoint); gsErr == nil && (m != "" || p != "") {
 		mediaURL = m
 		ptzURL = p
 	} else {
 		// 2. Fallback to tds:GetCapabilities.
-		if m, p, gcErr := c.tryGetCapabilities(ctx); gcErr == nil {
+		if m, p, gcErr := c.tryGetCapabilities(ctx, endpoint); gcErr == nil {
 			if mediaURL == "" {
 				mediaURL = m
 			}
@@ -322,16 +473,16 @@ func (c *Client) discoverServices(ctx context.Context) (mediaURL string, ptzURL 
 			c.logger.Warn("ONVIF service discovery failed, falling back to device endpoint",
 				"get_services_err", gsErr,
 				"get_capabilities_err", gcErr,
-				"endpoint", c.cfg.Endpoint,
+				"endpoint", endpoint,
 			)
 		}
 	}
 
 	if mediaURL == "" {
-		mediaURL = c.cfg.Endpoint
+		mediaURL = endpoint
 	}
 	if ptzURL == "" {
-		ptzURL = c.cfg.Endpoint
+		ptzURL = endpoint
 	}
 
 	c.mu.Lock()
@@ -343,12 +494,12 @@ func (c *Client) discoverServices(ctx context.Context) (mediaURL string, ptzURL 
 	return mediaURL, ptzURL, nil
 }
 
-func (c *Client) tryGetServices(ctx context.Context) (mediaURL, ptzURL string, err error) {
+func (c *Client) tryGetServices(ctx context.Context, endpoint string) (mediaURL, ptzURL string, err error) {
 	body := `<tds:GetServices xmlns:tds="http://www.onvif.org/ver10/device/wsdl">` +
 		`<tds:IncludeCapability>false</tds:IncludeCapability>` +
 		`</tds:GetServices>`
 
-	raw, err := c.callSOAP(ctx, c.cfg.Endpoint, "http://www.onvif.org/ver10/device/wsdl/GetServices", body)
+	raw, err := c.callSOAP(ctx, endpoint, "http://www.onvif.org/ver10/device/wsdl/GetServices", body)
 	if err != nil {
 		return "", "", err
 	}
@@ -385,12 +536,12 @@ func (c *Client) tryGetServices(ctx context.Context) (mediaURL, ptzURL string, e
 	return mediaURL, ptzURL, nil
 }
 
-func (c *Client) tryGetCapabilities(ctx context.Context) (mediaURL, ptzURL string, err error) {
+func (c *Client) tryGetCapabilities(ctx context.Context, endpoint string) (mediaURL, ptzURL string, err error) {
 	body := `<tds:GetCapabilities xmlns:tds="http://www.onvif.org/ver10/device/wsdl">` +
 		`<tds:Category>All</tds:Category>` +
 		`</tds:GetCapabilities>`
 
-	raw, err := c.callSOAP(ctx, c.cfg.Endpoint, "http://www.onvif.org/ver10/device/wsdl/GetCapabilities", body)
+	raw, err := c.callSOAP(ctx, endpoint, "http://www.onvif.org/ver10/device/wsdl/GetCapabilities", body)
 	if err != nil {
 		return "", "", err
 	}
@@ -428,14 +579,40 @@ func (c *Client) resetDiscoveryCache() {
 }
 
 func (c *Client) callSOAP(ctx context.Context, targetURL, soapAction, innerBody string) ([]byte, error) {
-	envelope, err := c.buildSOAPEnvelope(innerBody)
+	raw, authFailed, err := c.doSOAPRaw(ctx, targetURL, soapAction, innerBody, true)
+	if err == nil {
+		return raw, nil
+	}
+
+	// Automatic clock re-sync + single retry on HTTP 401/400 or SOAP Security fault.
+	if authFailed {
+		c.logger.Warn("ONVIF auth/security error detected; resyncing camera clock and retrying once",
+			"action", soapAction,
+			"error", err,
+		)
+		if _, syncErr := c.SyncClock(ctx); syncErr == nil {
+			retryRaw, _, retryErr := c.doSOAPRaw(ctx, targetURL, soapAction, innerBody, true)
+			if retryErr == nil {
+				return retryRaw, nil
+			}
+			return nil, retryErr
+		} else {
+			c.logger.Warn("ONVIF clock resync failed", "error", syncErr)
+		}
+	}
+
+	return nil, err
+}
+
+func (c *Client) doSOAPRaw(ctx context.Context, targetURL, soapAction, innerBody string, withAuth bool) ([]byte, bool, error) {
+	envelope, err := c.buildSOAPEnvelope(innerBody, withAuth)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(envelope))
 	if err != nil {
-		return nil, fmt.Errorf("create SOAP request: %w", err)
+		return nil, false, fmt.Errorf("create SOAP request: %w", err)
 	}
 	contentType := `application/soap+xml; charset=utf-8`
 	if soapAction != "" {
@@ -443,37 +620,73 @@ func (c *Client) callSOAP(ctx context.Context, targetURL, soapAction, innerBody 
 	}
 	req.Header.Set("Content-Type", contentType)
 
-	resp, err := c.http.Do(req)
+	_, hc := c.getConfig()
+	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("POST %s: %w", targetURL, err)
+		return nil, false, fmt.Errorf("POST %s: %w", targetURL, err)
 	}
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
-		return nil, fmt.Errorf("read SOAP response: %w", err)
+		return nil, false, fmt.Errorf("read SOAP response: %w", err)
 	}
 
-	if fault := extractSOAPFault(respBytes); fault != "" {
-		return nil, fmt.Errorf("SOAP fault (HTTP %d): %s", resp.StatusCode, fault)
+	fault := extractSOAPFault(respBytes)
+	isAuthErr := resp.StatusCode == http.StatusUnauthorized ||
+		resp.StatusCode == http.StatusBadRequest ||
+		isSecurityFault(fault)
+
+	if fault != "" {
+		return nil, isAuthErr, fmt.Errorf("SOAP fault (HTTP %d): %s", resp.StatusCode, fault)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("ONVIF HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+		return nil, isAuthErr, fmt.Errorf("ONVIF HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
 	}
 
-	return respBytes, nil
+	return respBytes, false, nil
 }
 
-// buildSOAPEnvelope constructs a SOAP 1.2 envelope with WS-Security UsernameToken PasswordDigest.
-func (c *Client) buildSOAPEnvelope(innerBody string) ([]byte, error) {
+func isSecurityFault(fault string) bool {
+	if fault == "" {
+		return false
+	}
+	low := strings.ToLower(fault)
+	keywords := []string{
+		"notauthorized",
+		"unauthorized",
+		"failedauthentication",
+		"invalidsecurity",
+		"security",
+		"timestamp",
+		"expired",
+		"created",
+		"wsse",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// buildSOAPEnvelope constructs a SOAP 1.2 envelope with optional WS-Security UsernameToken PasswordDigest,
+// applying the synchronized camera clockOffset to the Created timestamp and PasswordDigest.
+func (c *Client) buildSOAPEnvelope(innerBody string, withAuth bool) ([]byte, error) {
+	c.mu.Lock()
+	cfg := c.cfg
+	offset := c.clockOffset
+	c.mu.Unlock()
+
 	var headerXML string
-	if c.cfg.Username != "" {
+	if withAuth && cfg.Username != "" {
 		nonceBytes := make([]byte, 16)
 		if _, err := rand.Read(nonceBytes); err != nil {
 			return nil, fmt.Errorf("generate ws-security nonce: %w", err)
 		}
-		created := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-		digest := ComputePasswordDigest(nonceBytes, created, c.cfg.Password)
+		created := time.Now().UTC().Add(offset).Format("2006-01-02T15:04:05.000Z")
+		digest := ComputePasswordDigest(nonceBytes, created, cfg.Password)
 		nonceB64 := base64.StdEncoding.EncodeToString(nonceBytes)
 
 		headerXML = fmt.Sprintf(
@@ -487,7 +700,7 @@ func (c *Client) buildSOAPEnvelope(innerBody string) ([]byte, error) {
 				`</UsernameToken>`+
 				`</Security>`+
 				`</s:Header>`,
-			xmlEscape(c.cfg.Username),
+			xmlEscape(cfg.Username),
 			digest,
 			nonceB64,
 			created,

@@ -62,6 +62,16 @@ func NewReader(cfg config.SerialConfig, logger *slog.Logger, onFrame func(Parsed
 	}
 }
 
+// UpdateConfig hot-reloads parser/runtime serial flags (verify_checksum, send_ack).
+func (r *Reader) UpdateConfig(cfg config.SerialConfig) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cfg.VerifyChecksum = cfg.VerifyChecksum
+	r.cfg.SendACK = cfg.SendACK
+	r.status.VerifyChecksum = cfg.VerifyChecksum
+	r.status.SendACK = cfg.SendACK
+}
+
 // Status returns a snapshot of the current serial reader state.
 func (r *Reader) Status() ReaderStatus {
 	r.mu.RLock()
@@ -181,7 +191,10 @@ func (r *Reader) readLoop(ctx context.Context, port *serialPort) error {
 			acc.Next(nlIdx + 1)
 
 			frame := r.ProcessRawLine(line, "serial")
-			if r.cfg.SendACK && frame.Status == StatusAccepted {
+			r.mu.RLock()
+			sendACK := r.cfg.SendACK
+			r.mu.RUnlock()
+			if sendACK && frame.Status == StatusAccepted {
 				if _, wErr := port.Write([]byte{0x06}); wErr != nil {
 					r.logger.Warn("failed to send serial ACK", "error", wErr)
 				}
@@ -196,7 +209,10 @@ func (r *Reader) ProcessRawLine(raw string, source string) ParsedFrame {
 	if source == "" {
 		source = "serial"
 	}
-	frame := ParseLine(raw, r.cfg.VerifyChecksum)
+	r.mu.RLock()
+	verifyChecksum := r.cfg.VerifyChecksum
+	r.mu.RUnlock()
+	frame := ParseLine(raw, verifyChecksum)
 
 	now := time.Now()
 	r.ring.Add(RawLogEntry{

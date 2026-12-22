@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -32,6 +34,9 @@ jobs:
           CGO_ENABLED: '0'
         run: go vet ./...
 
+      - name: Run unit tests with race detector
+        run: go test -race -v ./...
+
       - name: Run unit tests (pure Go, CGO_ENABLED=0)
         env:
           CGO_ENABLED: '0'
@@ -40,8 +45,12 @@ jobs:
       - name: Cross-compile for linux/arm64 (RK3588) and linux/amd64
         run: |
           mkdir -p dist
-          VERSION="${GITHUB_REF_NAME:-dev}"
           COMMIT="${GITHUB_SHA::7}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="dev-${COMMIT}"
+          fi
           LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}"
 
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build \
@@ -60,6 +69,7 @@ jobs:
 
           (cd dist && sha256sum ski-timing-daemon-linux-arm64 ski-timing-daemon-linux-amd64 > SHA256SUMS.txt)
           file dist/ski-timing-daemon-linux-arm64 dist/ski-timing-daemon-linux-amd64
+          cat dist/SHA256SUMS.txt
           ls -lh dist/
 
       - name: Upload build artifacts
@@ -69,7 +79,34 @@ jobs:
           path: dist/
           retention-days: 30
 
-      - name: Publish GitHub Release (on v* tags)
+      - name: Update rolling 'latest' GitHub Release (on push to main/master)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          COMMIT="${GITHUB_SHA::7}"
+          VERSION="dev-${COMMIT}"
+          NOTES="Automatisches Rolling-Release aus \`${GITHUB_REF_NAME}\` (${VERSION}, Commit \`${COMMIT}\`)."
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "${GITHUB_SHA}"
+          git push -f origin refs/tags/latest
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest dist/* --clobber
+            gh release edit latest \
+              --title "ski-timing-daemon latest (${VERSION})" \
+              --notes "${NOTES}" \
+              --latest
+          else
+            gh release create latest dist/* \
+              --title "ski-timing-daemon latest (${VERSION})" \
+              --notes "${NOTES}" \
+              --latest
+          fi
+
+      - name: Publish tagged GitHub Release (on v* tags)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -82,4 +119,3 @@ jobs:
               --title "ski-timing-daemon ${TAG}" \
               --generate-notes
           fi
-

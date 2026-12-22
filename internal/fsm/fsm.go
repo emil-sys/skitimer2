@@ -52,6 +52,12 @@ type RunStore interface {
 	UpdateRunRRFrame(ctx context.Context, id int64, rawRRFrame string, elapsedMs int64, formattedTime string) error
 }
 
+// DailyBestStore is an optional interface implemented by storage.Store to persist daily best resets.
+type DailyBestStore interface {
+	GetDailyBest(ctx context.Context, now time.Time) (*storage.DailyBest, error)
+	ResetBestTime(ctx context.Context, at time.Time) error
+}
+
 // ActiveRun represents one skier currently on course.
 type ActiveRun struct {
 	Bib           int    `json:"bib"`
@@ -70,25 +76,30 @@ type ActiveRun struct {
 
 // SessionResult represents one completed or timed-out run from the current wave.
 type SessionResult struct {
-	DBID          int64  `json:"db_id"`
-	RunNumber     int    `json:"run_number"`
-	Bib           int    `json:"bib"`
-	ElapsedMs     *int64 `json:"elapsed_ms"`
-	FormattedTime string `json:"formatted_time"`
-	Status        string `json:"status"`
-	FinishedAtMs  int64  `json:"finished_at_ms"`
+	DBID           int64  `json:"db_id"`
+	RunNumber      int    `json:"run_number"`
+	Bib            int    `json:"bib"`
+	ElapsedMs      *int64 `json:"elapsed_ms"`
+	FormattedTime  string `json:"formatted_time"`
+	Status         string `json:"status"`
+	FinishedAtMs   int64  `json:"finished_at_ms"`
+	DeltaMs        *int64 `json:"delta_ms,omitempty"`
+	DeltaFormatted string `json:"delta_formatted,omitempty"`
+	IsNewBest      bool   `json:"is_new_best"`
 }
 
 // Snapshot is the complete real-time state pushed to WebSocket clients.
 type Snapshot struct {
-	DisplayState    DisplayState    `json:"display_state"`
-	CameraMode      CameraMode      `json:"camera_mode"`
-	ServerNowMs     int64           `json:"server_now_ms"`
-	HoldRemainingMs int64           `json:"hold_remaining_ms"`
-	HoldTotalMs     int64           `json:"hold_total_ms"`
-	MaxConcurrent   int             `json:"max_concurrent_runners"`
-	ActiveRuns      []ActiveRun     `json:"active_runs"`
-	SessionResults  []SessionResult `json:"session_results"`
+	DisplayState    DisplayState         `json:"display_state"`
+	CameraMode      CameraMode           `json:"camera_mode"`
+	ServerNowMs     int64                `json:"server_now_ms"`
+	HoldRemainingMs int64                `json:"hold_remaining_ms"`
+	HoldTotalMs     int64                `json:"hold_total_ms"`
+	MaxConcurrent   int                  `json:"max_concurrent_runners"`
+	Overlay         config.OverlayConfig `json:"overlay"`
+	DailyBest       *storage.DailyBest   `json:"daily_best"`
+	ActiveRuns      []ActiveRun          `json:"active_runs"`
+	SessionResults  []SessionResult      `json:"session_results"`
 }
 
 type recentFinish struct {
@@ -103,6 +114,7 @@ type Machine struct {
 	timingCfg  config.TimingConfig
 	serialCfg  config.SerialConfig
 	signageCfg config.SignageConfig
+	overlayCfg config.OverlayConfig
 
 	signage SignageController
 	camera  CameraController
@@ -116,6 +128,8 @@ type Machine struct {
 	activeRuns       map[int]*ActiveRun
 	sessionResults   []SessionResult
 	recentlyFinished map[int]recentFinish
+	dailyBest        *storage.DailyBest
+	dailyBestDate    string
 
 	holdTimer        *time.Timer
 	holdDeadline     time.Time
@@ -145,10 +159,12 @@ func New(
 		logger = slog.Default()
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
-	return &Machine{
+	now := time.Now()
+	m := &Machine{
 		timingCfg:        timingCfg,
 		serialCfg:        serialCfg,
 		signageCfg:       signageCfg,
+		overlayCfg:       config.DefaultConfig().Overlay,
 		store:            store,
 		signage:          signageCtrl,
 		camera:           cameraCtrl,
@@ -159,10 +175,58 @@ func New(
 		activeRuns:       make(map[int]*ActiveRun),
 		sessionResults:   make([]SessionResult, 0, 8),
 		recentlyFinished: make(map[int]recentFinish),
+		dailyBestDate:    now.Format("2006-01-02"),
 		onChange:         onChange,
 		bgCtx:            bgCtx,
 		bgCancel:         bgCancel,
 	}
+	if bestStore, ok := store.(DailyBestStore); ok {
+		if best, err := bestStore.GetDailyBest(context.Background(), now); err == nil && best != nil {
+			m.dailyBest = best
+		}
+	}
+	return m
+}
+
+// ResetDailyBest persists best_time_reset_at in SQLite, clears the in-memory daily best,
+// and broadcasts the updated snapshot to all WebSocket clients.
+func (m *Machine) ResetDailyBest() error {
+	now := time.Now()
+	if bestStore, ok := m.store.(DailyBestStore); ok {
+		if err := bestStore.ResetBestTime(context.Background(), now); err != nil {
+			return err
+		}
+	}
+
+	m.mu.Lock()
+	m.dailyBest = nil
+	m.dailyBestDate = now.Format("2006-01-02")
+	snap := m.snapshotLocked(now)
+	m.mu.Unlock()
+
+	m.logger.Info("daily best time reset")
+	m.notify(snap)
+	return nil
+}
+
+// FormatDeltaMs formats a time delta in milliseconds as ski-racing split text (e.g. "-0.18", "+0.42", "+1:02.15").
+func FormatDeltaMs(deltaMs int64) string {
+	sign := "+"
+	absMs := deltaMs
+	if deltaMs < 0 {
+		sign = "-"
+		absMs = -deltaMs
+	}
+	// Round to hundredths (0.01s) like FIS ski timing split displays.
+	totalCs := (absMs + 5) / 10
+	cs := totalCs % 100
+	totalSec := totalCs / 100
+	mins := totalSec / 60
+	secs := totalSec % 60
+	if mins > 0 {
+		return fmt.Sprintf("%s%d:%02d.%02d", sign, mins, secs, cs)
+	}
+	return fmt.Sprintf("%s%d.%02d", sign, secs, cs)
 }
 
 // Shutdown stops all pending timers and waits briefly for async I/O tasks to finish.
@@ -183,6 +247,35 @@ func (m *Machine) Shutdown() {
 
 	m.bgCancel()
 	m.wg.Wait()
+}
+
+// UpdateConfig hot-reloads timing, serial channel, signage beep, and overlay settings
+// without restarting the daemon and immediately broadcasts the updated snapshot.
+func (m *Machine) UpdateConfig(
+	timingCfg config.TimingConfig,
+	serialCfg config.SerialConfig,
+	signageCfg config.SignageConfig,
+	overlayCfg config.OverlayConfig,
+) {
+	m.mu.Lock()
+	m.timingCfg = timingCfg
+	m.serialCfg = serialCfg
+	m.signageCfg = signageCfg
+	m.overlayCfg = overlayCfg
+	snap := m.snapshotLocked(time.Now())
+	m.mu.Unlock()
+
+	m.notify(snap)
+}
+
+// SetOverlayConfig updates overlay settings (e.g., card_alpha) and immediately notifies WebSocket clients.
+func (m *Machine) SetOverlayConfig(overlayCfg config.OverlayConfig) {
+	m.mu.Lock()
+	m.overlayCfg = overlayCfg
+	snap := m.snapshotLocked(time.Now())
+	m.mu.Unlock()
+
+	m.notify(snap)
 }
 
 // Snapshot returns a consistent point-in-time copy of the machine state.
@@ -535,7 +628,7 @@ func (m *Machine) handleFinishRR(frame serial.ParsedFrame) {
 			CameraMode:    string(run.cameraMode),
 			RawStartFrame: run.RawStartFrame,
 			RawRRFrame:    frame.RawLine,
-			CreatedAt:     now.Format(time.RFC3339),
+			CreatedAt:     now.Format("2006-01-02T15:04:05.000000Z07:00"),
 		}
 	} else {
 		runNumber := 0
@@ -554,7 +647,7 @@ func (m *Machine) handleFinishRR(frame serial.ParsedFrame) {
 			CameraMode:    string(m.cameraMode),
 			RawRRFrame:    frame.RawLine,
 			Notes:         "rr_without_active_start",
-			CreatedAt:     now.Format(time.RFC3339),
+			CreatedAt:     now.Format("2006-01-02T15:04:05.000000Z07:00"),
 		}
 	}
 
@@ -576,14 +669,18 @@ func (m *Machine) handleFinishRR(frame serial.ParsedFrame) {
 	}
 
 	elapsedCopy := netMs
+	deltaMs, deltaFmt, isNewBest := m.evaluateDailyBestLocked(now, bib, rec.RunNumber, netMs, formatted)
 	m.prependResultLocked(SessionResult{
-		DBID:          dbID,
-		RunNumber:     rec.RunNumber,
-		Bib:           bib,
-		ElapsedMs:     &elapsedCopy,
-		FormattedTime: formatted,
-		Status:        string(storage.StatusFinish),
-		FinishedAtMs:  now.UnixMilli(),
+		DBID:           dbID,
+		RunNumber:      rec.RunNumber,
+		Bib:            bib,
+		ElapsedMs:      &elapsedCopy,
+		FormattedTime:  formatted,
+		Status:         string(storage.StatusFinish),
+		FinishedAtMs:   now.UnixMilli(),
+		DeltaMs:        deltaMs,
+		DeltaFormatted: deltaFmt,
+		IsNewBest:      isNewBest,
 	})
 
 	var doSignageTiming bool
@@ -685,7 +782,7 @@ func (m *Machine) handleFinishTN(frame serial.ParsedFrame) {
 		CameraMode:     string(run.cameraMode),
 		RawStartFrame:  run.RawStartFrame,
 		RawFinishFrame: frame.RawLine,
-		CreatedAt:      now.Format(time.RFC3339),
+		CreatedAt:      now.Format("2006-01-02T15:04:05.000000Z07:00"),
 	}
 
 	var dbID int64
@@ -704,14 +801,18 @@ func (m *Machine) handleFinishTN(frame serial.ParsedFrame) {
 	}
 
 	elapsedResult := elapsedMs
+	deltaMs, deltaFmt, isNewBest := m.evaluateDailyBestLocked(now, bib, run.RunNumber, elapsedMs, formatted)
 	m.prependResultLocked(SessionResult{
-		DBID:          dbID,
-		RunNumber:     run.RunNumber,
-		Bib:           bib,
-		ElapsedMs:     &elapsedResult,
-		FormattedTime: formatted,
-		Status:        string(storage.StatusFinish),
-		FinishedAtMs:  now.UnixMilli(),
+		DBID:           dbID,
+		RunNumber:      run.RunNumber,
+		Bib:            bib,
+		ElapsedMs:      &elapsedResult,
+		FormattedTime:  formatted,
+		Status:         string(storage.StatusFinish),
+		FinishedAtMs:   now.UnixMilli(),
+		DeltaMs:        deltaMs,
+		DeltaFormatted: deltaFmt,
+		IsNewBest:      isNewBest,
 	})
 
 	if len(m.activeRuns) == 0 {
@@ -811,13 +912,14 @@ func (m *Machine) enterHoldLocked(now time.Time) {
 		m.handleHoldExpired(holdGen)
 	})
 
-	// Optional earlier camera reset delay (if shorter than post_run_hold_seconds).
+	// Optional earlier camera reset delay (default 7s while post_run_hold_seconds is 30s).
 	camDelay := time.Duration(m.timingCfg.CameraResetDelaySeconds) * time.Second
 	if !m.cameraAtStart && camDelay < holdDur {
 		m.cameraResetGen++
 		camGen := m.cameraResetGen
 		if camDelay <= 0 {
 			m.cameraAtStart = true
+			m.cameraMode = CameraIdleStart
 			m.asyncCameraStart()
 		} else {
 			m.cameraResetTimer = time.AfterFunc(camDelay, func() {
@@ -911,7 +1013,55 @@ func (m *Machine) pruneRecentlyFinishedLocked(now time.Time) {
 	}
 }
 
+func (m *Machine) evaluateDailyBestLocked(now time.Time, bib, runNumber int, elapsedMs int64, formatted string) (*int64, string, bool) {
+	today := now.Format("2006-01-02")
+	if m.dailyBestDate != today {
+		m.dailyBest = nil
+		m.dailyBestDate = today
+	}
+
+	// First valid run of the day (or since reset).
+	if m.dailyBest == nil {
+		var zero int64
+		m.dailyBest = &storage.DailyBest{
+			Bib:           bib,
+			ElapsedMs:     elapsedMs,
+			FormattedTime: formatted,
+			RunNumber:     runNumber,
+			CreatedAt:     now.Format(time.RFC3339),
+		}
+		return &zero, "BESTZEIT", true
+	}
+
+	// Faster than previous daily best -> negative delta + new best!
+	if elapsedMs < m.dailyBest.ElapsedMs {
+		delta := elapsedMs - m.dailyBest.ElapsedMs
+		m.dailyBest = &storage.DailyBest{
+			Bib:           bib,
+			ElapsedMs:     elapsedMs,
+			FormattedTime: formatted,
+			RunNumber:     runNumber,
+			CreatedAt:     now.Format(time.RFC3339),
+		}
+		return &delta, "BESTZEIT " + FormatDeltaMs(delta), true
+	}
+
+	// Slower or equal -> positive/zero delta against current best.
+	delta := elapsedMs - m.dailyBest.ElapsedMs
+	return &delta, FormatDeltaMs(delta), false
+}
+
 func (m *Machine) snapshotLocked(now time.Time) Snapshot {
+	if today := now.Format("2006-01-02"); m.dailyBestDate != today {
+		m.dailyBest = nil
+		m.dailyBestDate = today
+	}
+	var bestCopy *storage.DailyBest
+	if m.dailyBest != nil {
+		cp := *m.dailyBest
+		bestCopy = &cp
+	}
+
 	active := make([]ActiveRun, 0, len(m.activeRuns))
 	for _, r := range m.activeRuns {
 		active = append(active, *r)
@@ -941,12 +1091,16 @@ func (m *Machine) snapshotLocked(now time.Time) Snapshot {
 		HoldRemainingMs: holdRemMs,
 		HoldTotalMs:     int64(m.timingCfg.PostRunHoldSeconds) * 1000,
 		MaxConcurrent:   m.timingCfg.MaxConcurrentRunners,
+		Overlay:         m.overlayCfg,
+		DailyBest:       bestCopy,
 		ActiveRuns:      active,
 		SessionResults:  results,
 	}
 }
 
 func (m *Machine) isStartChannel(ch int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, c := range m.serialCfg.StartChannels {
 		if c == ch {
 			return true
@@ -956,6 +1110,8 @@ func (m *Machine) isStartChannel(ch int) bool {
 }
 
 func (m *Machine) isFinishChannel(ch int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, c := range m.serialCfg.FinishChannels {
 		if c == ch {
 			return true

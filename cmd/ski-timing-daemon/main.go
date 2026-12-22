@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"ski-timing-daemon/internal/serial"
 	"ski-timing-daemon/internal/signage"
 	"ski-timing-daemon/internal/storage"
+	"ski-timing-daemon/internal/updater"
 	"ski-timing-daemon/internal/web"
 )
 
@@ -26,32 +28,42 @@ var (
 
 func main() {
 	configPath := flag.String("config", "./config.json", "Path to JSON configuration file")
-	showVersion := flag.Bool("version", false, "Print version information and exit")
+	showVersion := flag.Bool("version", false, "Print version, commit, and architecture information and exit")
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("ski-timing-daemon %s (%s)\n", version, commit)
+		fmt.Printf("ski-timing-daemon %s (%s) %s/%s\n", version, commit, runtime.GOOS, runtime.GOARCH)
 		return
 	}
 
-	cfg, err := config.Load(*configPath)
+	// Capture executable path at startup before any self-update rename can mark /proc/self/exe as "(deleted)".
+	exePath := updater.ResolveExePath()
+
+	cfg, migratedFields, err := config.LoadAndMigrate(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "configuration error: %v\nHint: copy config.example.json to %s and adjust values.\n", err, *configPath)
 		os.Exit(1)
 	}
 
-	logger, logCloser, err := logging.Setup(cfg.Logging)
+	logger, logRing, logCloser, err := logging.Setup(cfg.Logging)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "logging setup failed: %v\n", err)
 		os.Exit(1)
 	}
-	defer func() {
-		_ = logCloser.Close()
-	}()
+
+	if len(migratedFields) > 0 {
+		logger.Info("config.json automatically migrated with new default fields (backup written to config.json.bak)",
+			"config", *configPath,
+			"added_fields", migratedFields,
+		)
+	}
 
 	logger.Info("starting ski-timing-daemon",
 		"version", version,
 		"commit", commit,
+		"os", runtime.GOOS,
+		"arch", runtime.GOARCH,
+		"exe", exePath,
 		"config", *configPath,
 		"listen", cfg.Web.ListenAddr,
 		"serial_device", cfg.Serial.Device,
@@ -61,16 +73,13 @@ func main() {
 	store, err := storage.Open(cfg.Storage.DBPath)
 	if err != nil {
 		logger.Error("failed to initialize SQLite storage", "error", err)
+		_ = logCloser.Close()
 		os.Exit(1)
 	}
-	defer func() {
-		if err := store.Close(); err != nil {
-			logger.Error("failed closing SQLite database", "error", err)
-		}
-	}()
 
 	signageClient := signage.NewClient(cfg.Signage, logger)
 	onvifClient := onvif.NewClient(cfg.ONVIF, logger)
+	updaterMgr := updater.NewManager(cfg.Updater, version, commit, exePath, logger)
 	wsHub := web.NewHub(logger)
 
 	machine := fsm.New(
@@ -83,12 +92,43 @@ func main() {
 		logger,
 		wsHub.Broadcast,
 	)
+	machine.SetOverlayConfig(cfg.Overlay)
+
+	restartCh := make(chan struct{}, 1)
+	requestRestart := func() {
+		select {
+		case restartCh <- struct{}{}:
+		default:
+		}
+	}
 
 	serialReader := serial.NewReader(cfg.Serial, logger, machine.HandleFrame)
-	webServer := web.NewServer(cfg, machine, serialReader, store, signageClient, onvifClient, wsHub, logger)
+	webServer := web.NewServer(
+		cfg,
+		*configPath,
+		machine,
+		serialReader,
+		store,
+		signageClient,
+		onvifClient,
+		updaterMgr,
+		logRing,
+		wsHub,
+		requestRestart,
+		logger,
+	)
 
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
+
+	// Non-blocking startup ONVIF clock sync (compensates drifted RK3588 system clocks without internet).
+	go func() {
+		syncCtx, cancel := context.WithTimeout(rootCtx, 5*time.Second)
+		defer cancel()
+		if _, err := onvifClient.SyncClock(syncCtx); err != nil {
+			logger.Warn("initial ONVIF clock sync failed (will retry automatically on auth error)", "error", err)
+		}
+	}()
 
 	serialDone := make(chan struct{})
 	go func() {
@@ -101,9 +141,15 @@ func main() {
 		webErrCh <- webServer.Start(rootCtx)
 	}()
 
+	shouldReExec := false
+
 	select {
 	case <-rootCtx.Done():
 		logger.Info("shutdown signal received; stopping daemon gracefully")
+	case <-restartCh:
+		logger.Info("graceful self-restart requested; stopping subsystems before re-exec")
+		shouldReExec = true
+		stopSignals()
 	case err := <-webErrCh:
 		if err != nil {
 			logger.Error("HTTP server terminated unexpectedly", "error", err)
@@ -125,6 +171,21 @@ func main() {
 	}
 
 	machine.Shutdown()
-	logger.Info("ski-timing-daemon stopped cleanly")
-}
 
+	if err := store.Close(); err != nil {
+		logger.Error("failed closing SQLite database", "error", err)
+	}
+
+	if shouldReExec {
+		logger.Info("executing graceful re-exec", "exe", exePath, "args", os.Args)
+		_ = logCloser.Close()
+		if err := updater.ReExec(exePath); err != nil {
+			fmt.Fprintf(os.Stderr, "graceful re-exec failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	logger.Info("ski-timing-daemon stopped cleanly")
+	_ = logCloser.Close()
+}
